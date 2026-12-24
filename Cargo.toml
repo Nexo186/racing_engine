@@ -1,0 +1,15 @@
+[package]
+name = "racing_engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+wgpu = "31"
+winit = "0.30.13"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+gltf = { version = "1.4", features = ["KHR_materials_emissive_strength"] }
+
+[profile.release]
+strip = true
