@@ -14,6 +14,7 @@ pub struct Vertex {
 
 #[derive(Clone, Debug)]
 pub struct Material {
+    pub name: String,
     pub base_color: [f32; 4],
     pub emissive: [f32; 4],
     pub metallic: f32,
@@ -113,6 +114,7 @@ fn convert_material(mat: &gltf::Material<'_>) -> Material {
     let emissive_rgb = mat.emissive_factor();
     let strength = mat.emissive_strength().unwrap_or(1.0);
     Material {
+        name: mat.name().unwrap_or("UNNAMED").to_string(),
         base_color,
         emissive: [
             emissive_rgb[0] * strength,

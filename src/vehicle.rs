@@ -52,30 +52,70 @@ pub struct Vehicle {
     pub spin_angle: [f32; 4],
     pub contact: [bool; 4],
     pub eq_compression: [f32; 4],
+    /// Normalized tire slip (0 = grip, 1 = sliding) for skid marks / HUD.
+    pub slip: [f32; 4],
+    /// 1..6 forward, 0 = reverse.
+    pub gear: u8,
+    pub rpm: f32,
+    pub braking: bool,
 
     mass: f32,
     spring_k: f32,
     damper_c: f32,
+    anti_roll_k: f32,
     rest_length: [f32; 4],
+    shift_timer: f32,
 }
 
 const MAX_COMPRESSION: f32 = 0.22;
 const MAX_DROOP: f32 = 0.10;
+const MAX_SUSP_LOAD: f32 = 24_000.0;
 const GRAVITY: f32 = 9.81;
-const ENGINE_FORCE: f32 = 9200.0;
-const REVERSE_FORCE: f32 = 4200.0;
-const BRAKE_FORCE: f32 = 14000.0;
-const ROLLING: f32 = 8.0;
-const DRAG_K: f32 = 0.75;
-const LAT_STIFFNESS: f32 = 1550.0;
-const GRIP_DRY: f32 = 1.30;
-const GRIP_HANDBRAKE: f32 = 0.34;
+const ROLLING: f32 = 6.0;
+const DRAG_K: f32 = 0.42;
+const LAT_STIFFNESS: f32 = 2_400.0;
+const GRIP_DRY: f32 = 1.45;
+const GRIP_HANDBRAKE: f32 = 0.32;
+const BRAKE_FORCE: f32 = 15_000.0;
+const HANDBRAKE_FORCE: f32 = 9_000.0;
+const REVERSE_FORCE: f32 = 4_200.0;
+const REVERSE_SPEED: f32 = 0.8;
+
+// Simplified 6-speed automatic drivetrain.
+const GEAR_RATIOS: [f32; 6] = [3.20, 2.05, 1.45, 1.10, 0.88, 0.72];
+const FINAL_DRIVE: f32 = 3.40;
+const DRIVETRAIN_EFF: f32 = 0.90;
+const IDLE_RPM: f32 = 950.0;
+const REDLINE_RPM: f32 = 8_000.0;
+const UPSHIFT_RPM: f32 = 7_100.0;
+const DOWNSHIFT_RPM: f32 = 3_100.0;
+/// Torque curve (rpm, Nm) for a naturally-aspirated JDM V10-ish engine.
+const TORQUE_CURVE: [(f32, f32); 6] = [
+    (900.0, 240.0),
+    (2_000.0, 300.0),
+    (3_500.0, 355.0),
+    (5_200.0, 385.0),
+    (6_800.0, 360.0),
+    (8_000.0, 290.0),
+];
+
+fn engine_torque(rpm: f32) -> f32 {
+    let r = rpm.clamp(TORQUE_CURVE[0].0, TORQUE_CURVE[TORQUE_CURVE.len() - 1].0);
+    for pair in TORQUE_CURVE.windows(2) {
+        if r <= pair[1].0 {
+            let t = (r - pair[0].0) / (pair[1].0 - pair[0].0);
+            return pair[0].1 + t * (pair[1].1 - pair[0].1);
+        }
+    }
+    TORQUE_CURVE[TORQUE_CURVE.len() - 1].1
+}
 
 impl Vehicle {
     pub fn new(anchors: [Vec3; 4], radii: [f32; 4]) -> Self {
         let mass = 1250.0;
         let spring_k = 46_000.0;
         let damper_c = 4_800.0;
+        let anti_roll_k = 10_000.0;
 
         // Balance static axle loads by lever arm so the car settles level with zero pitch torque.
         let front_x = (anchors[0].x + anchors[1].x) * 0.5;
@@ -99,10 +139,16 @@ impl Vehicle {
             spin_angle: [0.0; 4],
             contact: [true; 4],
             eq_compression: eq,
+            slip: [0.0; 4],
+            gear: 1,
+            rpm: IDLE_RPM,
+            braking: false,
             mass,
             spring_k,
             damper_c,
+            anti_roll_k,
             rest_length,
+            shift_timer: 0.0,
         }
     }
 
@@ -114,19 +160,95 @@ impl Vehicle {
         self.steer_angle = 0.0;
         self.compression = self.eq_compression;
         self.spin_angle = [0.0; 4];
+        self.slip = [0.0; 4];
+        self.gear = 1;
+        self.rpm = IDLE_RPM;
+        self.braking = false;
+        self.shift_timer = 0.0;
+    }
+
+    /// Forward speed along the car's heading in km/h (negative in reverse).
+    pub fn forward_speed_kmh(&self) -> f32 {
+        (self.rot * FORWARD).dot(self.vel) * 3.6
+    }
+
+    pub fn speed_kmh(&self) -> f32 {
+        self.vel.length() * 3.6
+    }
+
+    fn update_transmission(&mut self, dt: f32, forward_speed: f32, controls: &Controls) {
+        self.shift_timer = (self.shift_timer - dt).max(0.0);
+        let reverse = controls.throttle < 0.0 && forward_speed < REVERSE_SPEED && !controls.handbrake;
+        if reverse {
+            self.gear = 0;
+            self.rpm = (IDLE_RPM + (-forward_speed) * 42.0).min(REDLINE_RPM);
+            return;
+        }
+        if self.gear == 0 {
+            self.gear = 1;
+        }
+        let ratio = GEAR_RATIOS[(self.gear - 1) as usize];
+        let wheel_rpm = (forward_speed.abs() / (2.0 * std::f32::consts::PI * self.radii[0])) * 60.0
+            * ratio
+            * FINAL_DRIVE;
+        self.rpm = wheel_rpm.max(IDLE_RPM).min(REDLINE_RPM);
+
+        if self.shift_timer <= 0.0 {
+            if self.rpm > UPSHIFT_RPM && (self.gear as usize) < GEAR_RATIOS.len() {
+                self.gear += 1;
+                self.shift_timer = 0.22;
+            } else if self.rpm < DOWNSHIFT_RPM && self.gear > 1 {
+                self.gear -= 1;
+                self.shift_timer = 0.22;
+            }
+        }
     }
 
     /// One deterministic fixed step at `dt = FIXED_DT`.
     pub fn step(&mut self, dt: f32, controls: &Controls, ground: &impl Ground) {
         let speed = self.vel.length();
-        let max_steer = 0.44 / (1.0 + speed * 0.045);
+        let forward_speed = (self.rot * FORWARD).dot(self.vel);
+        self.update_transmission(dt, forward_speed, controls);
+
+        let max_steer = 0.38 / (1.0 + speed * 0.055);
         let target_steer = controls.steer * max_steer;
-        self.steer_angle += (target_steer - self.steer_angle) * (12.0 * dt).min(1.0);
+        self.steer_angle += (target_steer - self.steer_angle) * (10.0 * dt).min(1.0);
 
         let chassis_up = self.rot * UP;
         let susp_down = -chassis_up;
         let mut linear_force = Vec3::new(0.0, -self.mass * GRAVITY, 0.0);
         let mut torque = Vec3::ZERO;
+
+        // Torque at the driven wheels from the engine curve and active gear.
+        let drive_total = if self.gear == 0 {
+            controls.throttle.min(0.0) * REVERSE_FORCE
+        } else {
+            let ratio = GEAR_RATIOS[(self.gear - 1) as usize];
+            let wheel_r = (self.radii[2] + self.radii[3]) * 0.5;
+            let clutch = (forward_speed.abs() / 1.5).clamp(0.78, 1.0);
+            controls.throttle.max(0.0)
+                * engine_torque(self.rpm)
+                * ratio
+                * FINAL_DRIVE
+                * DRIVETRAIN_EFF
+                / wheel_r
+                * clutch
+        };
+        self.braking = controls.throttle < 0.0 && forward_speed >= REVERSE_SPEED;
+        let brake_total = if self.braking {
+            -controls.throttle * BRAKE_FORCE
+        } else {
+            0.0
+        };
+
+        // Per-wheel suspension loads, later coupled by anti-roll bars.
+        let mut loads = [0.0f32; 4];
+        let mut steered = [Vec3::ZERO; 4];
+        let mut fwd_dirs = [Vec3::ZERO; 4];
+        let mut right_dirs = [Vec3::ZERO; 4];
+        let mut radii = [Vec3::ZERO; 4];
+        let mut surface_grips = [1.0f32; 4];
+        let mut hit_ground = [false; 4];
 
         for i in 0..4 {
             let local_steer = if i < 2 {
@@ -145,6 +267,7 @@ impl Vehicle {
                 None => {
                     self.contact[i] = false;
                     self.compression[i] = 0.0;
+                    self.slip[i] = 0.0;
                     continue;
                 }
             };
@@ -161,86 +284,140 @@ impl Vehicle {
             if dist > self.rest_length[i] + MAX_DROOP {
                 self.contact[i] = false;
                 self.compression[i] = 0.0;
+                self.slip[i] = 0.0;
                 continue;
             }
             self.contact[i] = true;
+            hit_ground[i] = true;
             let compression = (self.rest_length[i] - dist).clamp(0.0, MAX_COMPRESSION);
-            let compression_vel = (compression - self.compression[i]) / dt;
+            let v_wheel = self.vel + self.ang_vel.cross(r);
+            // Velocity-derived compression rate: no spikes from clamping the ray length.
+            let compression_rate = v_wheel.dot(susp_down);
             self.compression[i] = compression;
 
-            // F_s = k * compression + c * d(compression)/dt
-            // (compression increases as the chassis approaches the ground, so the
-            // damper adds upward force while compressing to dissipate energy.)
-            let load = (self.spring_k * compression + self.damper_c * compression_vel).max(0.0);
+            let load = (self.spring_k * compression + self.damper_c * compression_rate)
+                .clamp(0.0, MAX_SUSP_LOAD);
             let susp_force = normal * load;
             linear_force += susp_force;
             torque += r.cross(susp_force);
 
+            loads[i] = load;
+            steered[i] = normal;
+            fwd_dirs[i] = fwd;
+            right_dirs[i] = right;
+            radii[i] = r;
+            surface_grips[i] = surface_grip;
+        }
+
+        // Anti-roll bars transfer load across each axle to oppose body roll.
+        for (left, right) in [(0usize, 1usize), (2usize, 3usize)] {
+            if hit_ground[left] && hit_ground[right] {
+                let delta = ((self.compression[left] - self.compression[right]) * self.anti_roll_k)
+                    .clamp(-3_500.0, 3_500.0);
+                let up = steered[left];
+                let f_l = up * delta;
+                let f_r = up * -delta;
+                linear_force += f_l + f_r;
+                torque += radii[left].cross(f_l) + radii[right].cross(f_r);
+                loads[left] = (loads[left] + delta).max(0.0);
+                loads[right] = (loads[right] - delta).max(0.0);
+            }
+        }
+
+        for i in 0..4 {
+            if !hit_ground[i] {
+                continue;
+            }
+            let r = radii[i];
+            let fwd = fwd_dirs[i];
+            let right = right_dirs[i];
+            let _normal = steered[i];
+            let load = loads[i];
             let v_wheel = self.vel + self.ang_vel.cross(r);
             let v_long = v_wheel.dot(fwd);
             let v_lat = v_wheel.dot(right);
 
-            // AWD 35/65 front/rear torque split.
-            let drive_share = if i < 2 { 0.175 } else { 0.325 };
-            let mut long_force = -ROLLING * v_long;
-            if controls.throttle > 0.0 {
-                long_force += controls.throttle * ENGINE_FORCE * drive_share;
-            } else if controls.throttle < 0.0 {
-                if v_long > 0.6 {
-                    long_force -= BRAKE_FORCE * drive_share;
-                } else {
-                    long_force += controls.throttle * REVERSE_FORCE * drive_share;
-                }
-            }
-            let long_vec = fwd * long_force;
-            linear_force += long_vec;
-            torque += r.cross(long_vec);
-
-            // Lateral grip with Coulomb clamp; rear handbrake breaks traction.
             let mu = if controls.handbrake && i >= 2 {
                 GRIP_HANDBRAKE
             } else {
                 GRIP_DRY
-            } * surface_grip;
-            let max_lat = load * mu;
-            let lat_force = (-v_lat * LAT_STIFFNESS * mu).clamp(-max_lat, max_lat);
+            } * surface_grips[i];
+            // Friction circle: one shared traction budget for longitudinal + lateral force.
+            let max_force = load * mu;
+
+            let drive_share = if i < 2 { 0.175 } else { 0.325 };
+            let brake_share = if i < 2 { 0.30 } else { 0.20 };
+            let handbrake_rear = controls.handbrake && i >= 2;
+            let mut long_desired = -ROLLING * v_long;
+            if drive_total != 0.0 {
+                let drive_factor = if handbrake_rear { 0.35 } else { 1.0 };
+                long_desired += drive_total * drive_share * drive_factor;
+            }
+            if brake_total > 0.0 && v_long > 0.1 {
+                long_desired -= brake_total * brake_share;
+            }
+            if handbrake_rear {
+                long_desired -= v_long.signum() * HANDBRAKE_FORCE * 0.25;
+            }
+
+            // Friction circle. Normally lateral grip has priority so throttle on corner
+            // exit cannot spin the car; with the handbrake, longitudinal force wins to
+            // deliberately break rear traction.
+            let lat_desired = -v_lat * LAT_STIFFNESS;
+            let (lat_force, long_budget) = if handbrake_rear {
+                let long = long_desired.clamp(-max_force, max_force);
+                let budget = (max_force * max_force - long * long).max(0.0).sqrt();
+                (lat_desired.clamp(-budget, budget), max_force)
+            } else {
+                let lat = lat_desired.clamp(-max_force * 0.92, max_force * 0.92);
+                let budget = (max_force * max_force - lat * lat).max(0.0).sqrt();
+                (lat, budget)
+            };
+            let long_force = long_desired.clamp(-long_budget, long_budget);
+
+            // Slip = tire lateral slip angle combined with grip saturation.
+            self.slip[i] = if speed < 1.0 {
+                0.0
+            } else {
+                let slip_angle = v_lat.abs() / (v_long.abs() + 2.0);
+                let saturation = lat_desired.abs() / max_force.max(1.0);
+                ((slip_angle - 0.06) / 0.30 * (saturation / 1.2)).clamp(0.0, 1.0)
+            };
+
+            let long_vec = fwd * long_force;
             let lat_vec = right * lat_force;
-            linear_force += lat_vec;
-            torque += r.cross(lat_vec);
+            linear_force += long_vec + lat_vec;
+            torque += r.cross(long_vec) + r.cross(lat_vec);
 
             // Roll forward (+X) with axle along +Z -> negative spin around +Z.
-            self.spin_angle[i] -= (v_long / self.radii[i]) * dt;
+            let lock = if handbrake_rear { 0.15 } else { 1.0 };
+            self.spin_angle[i] -= (v_long / self.radii[i]) * dt * lock;
         }
 
         // Aerodynamic drag: -k_drag * |v| * v
         linear_force -= self.vel * (DRAG_K * speed);
 
-        // Yaw / roll / pitch damping for stability.
-        torque -= Vec3::new(
-            self.ang_vel.x * 900.0,
-            self.ang_vel.y * if controls.handbrake { 420.0 } else { 1100.0 },
-            self.ang_vel.z * 900.0,
+        // Body-space yaw / roll / pitch damping; handbrake loosens yaw for controllable drifts.
+        let body_ang = self.rot.inverse() * self.ang_vel;
+        let damp_body = Vec3::new(
+            body_ang.x * 1_200.0,
+            body_ang.y * if controls.handbrake { 500.0 } else { 2_600.0 },
+            body_ang.z * 1_100.0,
         );
+        torque -= self.rot * damp_body;
 
         let accel = linear_force / self.mass;
         self.vel += accel * dt;
         self.pos += self.vel * dt;
 
         let body_torque = self.rot.inverse() * torque;
-        let inertia = Vec3::new(520.0, 2800.0, 2550.0);
+        let inertia = Vec3::new(520.0, 2_800.0, 2_550.0);
         let body_accel = body_torque / inertia;
         self.ang_vel += (self.rot * body_accel) * dt;
 
         let omega_q = Quat::from_xyzw(self.ang_vel.x, self.ang_vel.y, self.ang_vel.z, 0.0);
         self.rot = (self.rot + (omega_q * self.rot) * (0.5 * dt)).normalize();
 
-        // Prevent sinking through flat ground on extreme impacts.
-        if self.pos.y < -0.12 {
-            self.pos.y = -0.12;
-            if self.vel.y < 0.0 {
-                self.vel.y = 0.0;
-            }
-        }
     }
 
     /// Visual transform (world position + orientation) for one wheel mesh node.
@@ -260,10 +437,6 @@ impl Vehicle {
         let spin = Quat::from_axis_angle(RIGHT, self.spin_angle[index]);
         (world_pos, self.rot * steer * spin)
     }
-
-    pub fn speed_kmh(&self) -> f32 {
-        self.vel.length() * 3.6
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +452,7 @@ pub struct Camera {
     pub orbit_yaw: f32,
     pub orbit_pitch: f32,
     pub orbit_dist: f32,
+    pub fov: f32,
 }
 
 impl Camera {
@@ -290,6 +464,7 @@ impl Camera {
             orbit_yaw: -0.62,
             orbit_pitch: 0.28,
             orbit_dist: 7.2,
+            fov: 62.0,
         }
     }
 
@@ -317,7 +492,16 @@ impl Camera {
     }
 
     pub fn update(&mut self, dt: f32, vehicle: &Vehicle) {
+        let dt = dt.min(0.05);
         let fwd = vehicle.rot * FORWARD;
+        let speed_kmh = vehicle.speed_kmh();
+        let target_fov = if self.mode == CameraMode::Chase {
+            62.0 + (speed_kmh / 260.0).clamp(0.0, 1.0) * 12.0
+        } else {
+            62.0
+        };
+        self.fov += (target_fov - self.fov) * (1.0 - (-4.0 * dt).exp());
+
         if self.mode == CameraMode::Orbit {
             let target = vehicle.pos + UP * 0.68;
             let horiz = self.orbit_dist * self.orbit_pitch.cos();
@@ -332,7 +516,9 @@ impl Camera {
             return;
         }
 
-        let desired_pos = vehicle.pos - fwd * 5.8 + UP * 2.4 - vehicle.vel * 0.045;
+        let desired_pos = vehicle.pos - fwd * (5.8 + speed_kmh * 0.006)
+            + UP * 2.4
+            - vehicle.vel * 0.045;
         let look_target = vehicle.pos + fwd * 4.5 + UP * 0.60 + vehicle.vel * 0.10;
         let alpha = 1.0 - (-6.0 * dt).exp();
         self.pos = self.pos.lerp(desired_pos, alpha);
@@ -361,6 +547,13 @@ mod tests {
         Vehicle::new(anchors, radii)
     }
 
+    fn drive(v: &mut Vehicle, steps: usize, ctrl: &Controls) {
+        let ground = FlatGround { grip: 1.0 };
+        for _ in 0..steps {
+            v.step(FIXED_DT, ctrl, &ground);
+        }
+    }
+
     #[test]
     fn settles_without_nan() {
         let mut v = test_vehicle();
@@ -376,24 +569,109 @@ mod tests {
     #[test]
     fn throttle_drives_forward() {
         let mut v = test_vehicle();
-        let ground = FlatGround { grip: 1.0 };
         let ctrl = Controls { throttle: 1.0, ..Default::default() };
-        for _ in 0..480 {
-            v.step(FIXED_DT, &ctrl, &ground);
-        }
+        drive(&mut v, 480, &ctrl);
         assert!(v.pos.x > 4.0, "x = {}", v.pos.x);
         assert!(v.speed_kmh() > 30.0, "speed = {}", v.speed_kmh());
         assert!(v.spin_angle.iter().all(|a| a.is_finite()));
+        drive(&mut v, 480, &ctrl);
+        assert!(v.gear > 1, "should upshift, gear = {}", v.gear);
     }
 
     #[test]
     fn steering_turns_left() {
         let mut v = test_vehicle();
-        let ground = FlatGround { grip: 1.0 };
         let ctrl = Controls { throttle: 0.7, steer: 1.0, ..Default::default() };
-        for _ in 0..360 {
-            v.step(FIXED_DT, &ctrl, &ground);
-        }
+        drive(&mut v, 360, &ctrl);
         assert!(v.pos.z < -0.5, "left turn should move toward -Z, z = {}", v.pos.z);
+    }
+
+    #[test]
+    fn gears_shift_up_and_top_speed_is_bounded() {
+        let mut v = test_vehicle();
+        let ctrl = Controls { throttle: 1.0, ..Default::default() };
+        drive(&mut v, 120 * 30, &ctrl);
+        assert!(v.gear >= 4, "expected high gear, got {}", v.gear);
+        assert!(v.rpm <= REDLINE_RPM + 1.0, "rpm = {}", v.rpm);
+        assert!(v.speed_kmh() > 180.0 && v.speed_kmh() < 300.0, "top speed = {}", v.speed_kmh());
+    }
+
+    #[test]
+    fn braking_slows_and_reverse_moves_backward() {
+        let mut v = test_vehicle();
+        drive(&mut v, 240, &Controls { throttle: 1.0, ..Default::default() });
+        let fast = v.forward_speed_kmh();
+        drive(&mut v, 120, &Controls { throttle: -1.0, ..Default::default() });
+        assert!(v.forward_speed_kmh() < fast, "braking should reduce speed");
+        drive(&mut v, 360, &Controls { throttle: -1.0, ..Default::default() });
+        assert!(v.forward_speed_kmh() < -5.0, "reverse speed = {}", v.forward_speed_kmh());
+        assert_eq!(v.gear, 0);
+    }
+
+    #[test]
+    fn handbrake_produces_rear_slip() {
+        let mut v = test_vehicle();
+        drive(&mut v, 240, &Controls { throttle: 1.0, ..Default::default() });
+        let ctrl = Controls { throttle: 0.4, steer: 1.0, handbrake: true };
+        drive(&mut v, 90, &ctrl);
+        assert!(v.slip[2] > v.slip[0], "handbrake rear slip {:?}", v.slip);
+        assert!(v.slip.iter().all(|s| s.is_finite() && (0.0..=1.0).contains(s)));
+    }
+
+    struct VoidGround;
+    impl Ground for VoidGround {
+        fn sample_ground(&self, _: Vec3) -> Option<(f32, Vec3, f32)> {
+            None
+        }
+    }
+
+    #[test]
+    fn airborne_wheels_produce_no_drive_force() {
+        let mut v = test_vehicle();
+        let ctrl = Controls { throttle: 1.0, ..Default::default() };
+        for _ in 0..120 {
+            v.step(FIXED_DT, &ctrl, &VoidGround);
+        }
+        assert!(v.contact.iter().all(|c| !c));
+        assert!(v.pos.x.abs() < 1e-4, "airborne car must not accelerate: x = {}", v.pos.x);
+        assert!(v.vel.y < -9.5);
+    }
+
+    #[test]
+    fn landing_does_not_spike_suspension_load() {
+        let mut v = test_vehicle();
+        v.pos.y = 2.0;
+        let ground = FlatGround { grip: 1.0 };
+        let mut max_y_accel = 0.0f32;
+        for _ in 0..360 {
+            v.step(FIXED_DT, &Controls::default(), &ground);
+            max_y_accel = max_y_accel.max(v.vel.y.abs());
+        }
+        assert!(max_y_accel < 12.0, "landing velocity spike: {max_y_accel}");
+        assert!(v.pos.y.is_finite() && v.pos.y.abs() < 0.05);
+    }
+
+    #[test]
+    fn long_random_inputs_remain_finite() {
+        let mut v = test_vehicle();
+        let ground = FlatGround { grip: 1.0 };
+        let mut seed = 12_345u32;
+        for step in 0..120 * 60 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let ctrl = Controls {
+                throttle: ((seed >> 8) % 200) as f32 / 100.0 - 1.0,
+                steer: ((seed >> 18) % 200) as f32 / 100.0 - 1.0,
+                handbrake: (seed >> 28) & 1 == 1,
+            };
+            v.step(FIXED_DT, &ctrl, &ground);
+            if step % 600 == 0 {
+                v.reset();
+            }
+            assert!(
+                v.pos.is_finite() && v.vel.is_finite() && v.rot.is_finite()
+                    && v.ang_vel.is_finite() && v.rpm.is_finite(),
+                "non-finite state at step {step}"
+            );
+        }
     }
 }
