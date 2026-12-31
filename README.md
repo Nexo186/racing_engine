@@ -1,6 +1,19 @@
 # racing_engine
 
-A native Rust playable prototype for a 3D racing engine: **wgpu 31 (Vulkan)** renderer + **fixed-timestep 120 Hz raycast vehicle controller**, driving the original **ZENITH R** JDM-inspired supercar exported from Blender as glTF Binary.
+A native Rust playable prototype for a 3D racing engine: **wgpu 31 (Vulkan)** renderer + **fixed-timestep 120 Hz raycast vehicle controller**, with a switchable roster of Blender-modeled cars exported as glTF Binary.
+
+## Cars
+
+Press `1`–`6` while playing, or launch with `--car <id>`:
+
+| Key | ID | Car | Character |
+|---|---|---|---|
+| `1` | `car` | ZENITH R | Balanced AWD JDM supercar |
+| `2` | `muscle` | Muscle V8 | Heavy, torquier, more drag |
+| `3` | `sedan` | Sport Sedan | Heavier 4-door, calmer steering |
+| `4` | `bosozoku` | Bosozoku | Long-nose street coupe with reduced grip and aero drag |
+
+F1 and Hypercar slots are reserved in the catalog and activate as their models land.
 
 ## Features
 
@@ -29,7 +42,7 @@ A native Rust playable prototype for a 3D racing engine: **wgpu 31 (Vulkan)** re
 cargo run --release
 ```
 
-Requires a Vulkan-capable GPU/driver (loads system `vulkan-1.dll` at runtime; no Vulkan SDK needed to build). The executable looks for `assets/car.glb` next to itself or in the current working directory; the prebuilt Windows zip in Releases already includes it.
+Requires a Vulkan-capable GPU/driver (loads system `vulkan-1.dll` at runtime; no Vulkan SDK needed to build). It looks for the selected car's GLB under `assets/` next to the executable or in the current working directory.
 
 | Input | Action |
 |---|---|
@@ -40,6 +53,7 @@ Requires a Vulkan-capable GPU/driver (loads system `vulkan-1.dll` at runtime; no
 | `R` | Reset vehicle & lap timer |
 | `G` | Toggle circuit grip / uniform flat grip |
 | `H` | Toggle HUD |
+| `1`–`6` | Switch car |
 | `Esc` | Quit |
 | Mouse drag / wheel | Orbit / zoom in orbit mode |
 
@@ -71,6 +85,8 @@ The stream atomically updates `vision/latest.png`, `vision/frame.raw` (RGB24) an
 
 ```text
 assets/car.glb        ZENITH R exported from Blender (5 nodes, 25 PBR materials)
+assets/*.glb          Muscle, sedan and bosozoku models (5 nodes each)
+tools/build_cars.py   Procedural Blender Python factory for the additional cars
 tools/export_car.py   Blender -> glTF-Binary export script (+Y up, axle-centered wheels)
 src/main.rs           winit loop, 120 Hz accumulator, input, headless CLI
 src/renderer.rs       wgpu 31 Vulkan setup, WGSL shaders, MSAA, decals, mesh upload
@@ -80,10 +96,19 @@ src/track.rs          oval circuit SDF, Ground implementation, lap timing
 src/hud.rs            5x7 bitmap font and GPU HUD quads
 ```
 
-## Re-exporting the car
+## Re-exporting the cars
+
+The ZENITH R comes from a Blender scene:
 
 ```bash
 blender -b path/to/scene.blend -P tools/export_car.py -- assets/car.glb
+```
+
+The additional cars are procedural Blender models built and exported by Python inside Blender:
+
+```powershell
+& "D:\Blender\blender.exe" -b -P tools/build_cars.py -- muscle
+& "D:\Blender\blender.exe" -b -P tools/build_cars.py -- all
 ```
 The scene needs collections `CAR_Body`, `CAR_Details`, `CAR_Wheels` and `WHEEL_*_ROOT` empties; output defaults to `assets/car.glb` relative to the repository root.
 

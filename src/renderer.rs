@@ -280,6 +280,7 @@ pub struct FrameInfo<'a> {
     pub laps: &'a LapTracker,
     pub surface: Surface,
     pub ground_name: &'a str,
+    pub car_name: &'a str,
     pub fps: f32,
     pub show_hud: bool,
 }
@@ -350,6 +351,17 @@ impl SkidTrail {
     }
 }
 
+/// GPU resources that depend on the currently selected car asset.
+struct LoadedAsset {
+    material_bgs: Vec<wgpu::BindGroup>,
+    material_bufs: Vec<wgpu::Buffer>,
+    base_materials: Vec<MaterialUniform>,
+    brake_materials: Vec<usize>,
+    headlight_materials: Vec<usize>,
+    chassis: GpuMesh,
+    wheels: [GpuMesh; 4],
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -362,16 +374,12 @@ pub struct Renderer {
     ground_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     skid_pipeline: wgpu::RenderPipeline,
+    object_layout: wgpu::BindGroupLayout,
+    material_layout: wgpu::BindGroupLayout,
     frame_buf: wgpu::Buffer,
     ground_frame_bg: wgpu::BindGroup,
     decal_frame_bg: wgpu::BindGroup,
-    material_bgs: Vec<wgpu::BindGroup>,
-    material_bufs: Vec<wgpu::Buffer>,
-    base_materials: Vec<MaterialUniform>,
-    brake_materials: Vec<usize>,
-    headlight_materials: Vec<usize>,
-    chassis: GpuMesh,
-    wheels: [GpuMesh; 4],
+    loaded: LoadedAsset,
     model_bufs: [wgpu::Buffer; 5],
     quad_vbo: wgpu::Buffer,
     quad_ibo: wgpu::Buffer,
@@ -507,44 +515,6 @@ impl Renderer {
         };
         let ground_frame_bg = make_frame_bg(&frame_only_layout, "ground_frame_bg");
         let decal_frame_bg = make_frame_bg(&frame_only_layout, "decal_frame_bg");
-
-        let base_materials: Vec<MaterialUniform> = asset.materials.iter().map(MaterialUniform::from).collect();
-        let (mut material_bufs, mut material_bgs) = (Vec::new(), Vec::new());
-        for (i, u) in base_materials.iter().enumerate() {
-            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("material_uniform_{i}")),
-                contents: bytemuck::bytes_of(u),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("material_bg"),
-                layout: &material_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buf.as_entire_binding(),
-                }],
-            });
-            material_bufs.push(buf);
-            material_bgs.push(bg);
-        }
-
-        let is_light = |m: &Material, words: &[&str]| {
-            words.iter().any(|w| m.name.to_ascii_lowercase().contains(w))
-        };
-        let brake_materials: Vec<usize> = asset
-            .materials
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| is_light(m, &["tailred", "tailcore"]))
-            .map(|(i, _)| i)
-            .collect();
-        let headlight_materials: Vec<usize> = asset
-            .materials
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| is_light(m, &["led_white", "led_drl", "headlightlens"]))
-            .map(|(i, _)| i)
-            .collect();
 
         let car_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("car_wgsl"),
@@ -734,25 +704,15 @@ impl Renderer {
                 mapped_at_creation: false,
             }));
         }
-        let make_bg = |buf: &wgpu::Buffer| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("object_bg"),
-                layout: &object_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: frame_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: buf.as_entire_binding(),
-                    },
-                ],
-            })
-        };
-        let chassis = upload_mesh(&device, &asset.chassis, make_bg(&model_bufs[0]));
-        let wheel_meshes =
-            std::array::from_fn(|i| upload_mesh(&device, &asset.wheels[i], make_bg(&model_bufs[i + 1])));
+        let model_bufs: [wgpu::Buffer; 5] = model_bufs.try_into().ok().unwrap();
+        let loaded = Self::upload_asset(
+            &device,
+            &object_layout,
+            &material_layout,
+            &frame_buf,
+            &model_bufs,
+            asset,
+        );
         let hud = Hud::new(&device, config.format, config.width, config.height);
 
         Ok(Self {
@@ -767,17 +727,13 @@ impl Renderer {
             ground_pipeline,
             shadow_pipeline,
             skid_pipeline,
+            object_layout,
+            material_layout,
             frame_buf,
             ground_frame_bg,
             decal_frame_bg,
-            material_bgs,
-            material_bufs,
-            base_materials,
-            brake_materials,
-            headlight_materials,
-            chassis,
-            wheels: wheel_meshes,
-            model_bufs: model_bufs.try_into().ok().unwrap(),
+            loaded,
+            model_bufs,
             quad_vbo,
             quad_ibo,
             shadow_vbo,
@@ -785,6 +741,87 @@ impl Renderer {
             skids: SkidTrail::new(),
             hud,
         })
+    }
+
+    fn upload_asset(
+        device: &wgpu::Device,
+        object_layout: &wgpu::BindGroupLayout,
+        material_layout: &wgpu::BindGroupLayout,
+        frame_buf: &wgpu::Buffer,
+        model_bufs: &[wgpu::Buffer; 5],
+        asset: &SceneAsset,
+    ) -> LoadedAsset {
+        let base_materials: Vec<MaterialUniform> = asset.materials.iter().map(MaterialUniform::from).collect();
+        let (mut material_bufs, mut material_bgs) = (Vec::new(), Vec::new());
+        for (i, u) in base_materials.iter().enumerate() {
+            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("material_uniform_{i}")),
+                contents: bytemuck::bytes_of(u),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("material_bg"),
+                layout: material_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buf.as_entire_binding(),
+                }],
+            });
+            material_bufs.push(buf);
+            material_bgs.push(bg);
+        }
+        let is_light = |m: &Material, words: &[&str]| {
+            words.iter().any(|w| m.name.to_ascii_lowercase().contains(w))
+        };
+        let brake_materials: Vec<usize> = asset
+            .materials
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| is_light(m, &["tailred", "tailcore"]))
+            .map(|(i, _)| i)
+            .collect();
+        let headlight_materials: Vec<usize> = asset
+            .materials
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| is_light(m, &["led_white", "led_drl", "headlightlens", "headlight"]))
+            .map(|(i, _)| i)
+            .collect();
+        let make_bg = |buf: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("object_bg"),
+                layout: object_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
+                ],
+            })
+        };
+        let chassis = upload_mesh(device, &asset.chassis, make_bg(&model_bufs[0]));
+        let wheels = std::array::from_fn(|i| upload_mesh(device, &asset.wheels[i], make_bg(&model_bufs[i + 1])));
+        LoadedAsset {
+            material_bgs,
+            material_bufs,
+            base_materials,
+            brake_materials,
+            headlight_materials,
+            chassis,
+            wheels,
+        }
+    }
+
+    /// Swap the car meshes/materials without touching the Vulkan surface.
+    pub fn swap_asset(&mut self, asset: &SceneAsset) {
+        self.loaded = Self::upload_asset(
+            &self.device,
+            &self.object_layout,
+            &self.material_layout,
+            &self.frame_buf,
+            &self.model_bufs,
+            asset,
+        );
+        self.skids = SkidTrail::new();
+        self.queue.write_buffer(&self.skid_vbo, 0, bytemuck::cast_slice(&self.skids.quads));
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -800,22 +837,22 @@ impl Renderer {
     }
 
     fn update_lights(&self, braking: bool) {
-        for &idx in &self.brake_materials {
-            let mut u = self.base_materials[idx];
+        for &idx in &self.loaded.brake_materials {
+            let mut u = self.loaded.base_materials[idx];
             if braking {
                 u.emissive = [u.emissive[0] * 4.0 + 1.6, u.emissive[1] * 0.6, u.emissive[2] * 0.6, 1.0];
             }
-            self.queue.write_buffer(&self.material_bufs[idx], 0, bytemuck::bytes_of(&u));
+            self.queue.write_buffer(&self.loaded.material_bufs[idx], 0, bytemuck::bytes_of(&u));
         }
-        for &idx in &self.headlight_materials {
-            let mut u = self.base_materials[idx];
+        for &idx in &self.loaded.headlight_materials {
+            let mut u = self.loaded.base_materials[idx];
             u.emissive = [
                 u.emissive[0] + 0.35,
                 u.emissive[1] + 0.32,
                 u.emissive[2] + 0.25,
                 1.0,
             ];
-            self.queue.write_buffer(&self.material_bufs[idx], 0, bytemuck::bytes_of(&u));
+            self.queue.write_buffer(&self.loaded.material_bufs[idx], 0, bytemuck::bytes_of(&u));
         }
     }
 
@@ -894,11 +931,12 @@ impl Renderer {
         }
 
         // Status (top right) and controls hint (bottom left).
-        h.quad(w - 268.0, 14.0, 252.0, 28.0, panel);
-        h.text(&format!("{} {:.0} FPS", info.ground_name, info.fps), w - 250.0, 24.0, 2.0, dim);
-        h.quad(18.0, height - 34.0, 480.0, 32.0, panel);
+        h.quad(w - 268.0, 14.0, 252.0, 48.0, panel);
+        h.text(&format!("{} {:.0} FPS", info.ground_name, info.fps), w - 250.0, 22.0, 2.0, dim);
+        h.text(info.car_name, w - 250.0, 42.0, 2.0, cyan);
+        h.quad(18.0, height - 34.0, 590.0, 32.0, panel);
         h.text("WASD DRIVE / SPACE DRIFT", 28.0, height - 28.0, 1.6, dim);
-        h.text("C CAM / R RESET / G GRIP / H HUD / ESC QUIT", 28.0, height - 14.0, 1.6, dim);
+        h.text("1-6 CARS / C CAM / R RESET / G GRIP / H HUD / ESC QUIT", 28.0, height - 14.0, 1.6, dim);
     }
 
     pub fn render(
@@ -1014,12 +1052,12 @@ impl Renderer {
             pass.draw(0..6, 0..1);
 
             pass.set_pipeline(&self.car_pipeline);
-            for mesh in std::iter::once(&self.chassis).chain(self.wheels.iter()) {
+            for mesh in std::iter::once(&self.loaded.chassis).chain(self.loaded.wheels.iter()) {
                 pass.set_bind_group(0, &mesh.model_bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex.slice(..));
                 pass.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
                 for prim in &mesh.primitives {
-                    pass.set_bind_group(1, &self.material_bgs[prim.material], &[]);
+                    pass.set_bind_group(1, &self.loaded.material_bgs[prim.material], &[]);
                     pass.draw_indexed(
                         prim.first_index..prim.first_index + prim.index_count,
                         0,

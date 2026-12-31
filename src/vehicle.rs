@@ -40,7 +40,30 @@ impl Ground for FlatGround {
     }
 }
 
+/// Per-car setup applied to mass, power, grip, aero and steering.
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleTune {
+    pub mass: f32,
+    pub engine_scale: f32,
+    pub grip_scale: f32,
+    pub drag_scale: f32,
+    pub steer_scale: f32,
+}
+
+impl Default for VehicleTune {
+    fn default() -> Self {
+        Self {
+            mass: 1250.0,
+            engine_scale: 1.0,
+            grip_scale: 1.0,
+            drag_scale: 1.0,
+            steer_scale: 1.0,
+        }
+    }
+}
+
 pub struct Vehicle {
+    pub tune: VehicleTune,
     pub pos: Vec3,
     pub vel: Vec3,
     pub rot: Quat,
@@ -111,8 +134,13 @@ fn engine_torque(rpm: f32) -> f32 {
 }
 
 impl Vehicle {
+    #[allow(dead_code)]
     pub fn new(anchors: [Vec3; 4], radii: [f32; 4]) -> Self {
-        let mass = 1250.0;
+        Self::new_tuned(anchors, radii, VehicleTune::default())
+    }
+
+    pub fn new_tuned(anchors: [Vec3; 4], radii: [f32; 4], tune: VehicleTune) -> Self {
+        let mass = tune.mass;
         let spring_k = 46_000.0;
         let damper_c = 4_800.0;
         let anti_roll_k = 10_000.0;
@@ -128,6 +156,7 @@ impl Vehicle {
         let rest_length = std::array::from_fn(|i| radii[i] + eq[i]);
 
         Self {
+            tune,
             pos: Vec3::ZERO,
             vel: Vec3::ZERO,
             rot: Quat::IDENTITY,
@@ -210,7 +239,7 @@ impl Vehicle {
         let forward_speed = (self.rot * FORWARD).dot(self.vel);
         self.update_transmission(dt, forward_speed, controls);
 
-        let max_steer = 0.38 / (1.0 + speed * 0.055);
+        let max_steer = 0.38 * self.tune.steer_scale / (1.0 + speed * 0.055);
         let target_steer = controls.steer * max_steer;
         self.steer_angle += (target_steer - self.steer_angle) * (10.0 * dt).min(1.0);
 
@@ -221,7 +250,7 @@ impl Vehicle {
 
         // Torque at the driven wheels from the engine curve and active gear.
         let drive_total = if self.gear == 0 {
-            controls.throttle.min(0.0) * REVERSE_FORCE
+            controls.throttle.min(0.0) * REVERSE_FORCE * self.tune.engine_scale
         } else {
             let ratio = GEAR_RATIOS[(self.gear - 1) as usize];
             let wheel_r = (self.radii[2] + self.radii[3]) * 0.5;
@@ -233,10 +262,12 @@ impl Vehicle {
                 * DRIVETRAIN_EFF
                 / wheel_r
                 * clutch
+                * self.tune.engine_scale
         };
         self.braking = controls.throttle < 0.0 && forward_speed >= REVERSE_SPEED;
+        let mass_ratio = self.tune.mass / 1250.0;
         let brake_total = if self.braking {
-            -controls.throttle * BRAKE_FORCE
+            -controls.throttle * BRAKE_FORCE * mass_ratio
         } else {
             0.0
         };
@@ -341,7 +372,7 @@ impl Vehicle {
                 GRIP_HANDBRAKE
             } else {
                 GRIP_DRY
-            } * surface_grips[i];
+            } * surface_grips[i] * self.tune.grip_scale;
             // Friction circle: one shared traction budget for longitudinal + lateral force.
             let max_force = load * mu;
 
@@ -395,7 +426,7 @@ impl Vehicle {
         }
 
         // Aerodynamic drag: -k_drag * |v| * v
-        linear_force -= self.vel * (DRAG_K * speed);
+        linear_force -= self.vel * (DRAG_K * self.tune.drag_scale * speed);
 
         // Body-space yaw / roll / pitch damping; handbrake loosens yaw for controllable drifts.
         let body_ang = self.rot.inverse() * self.ang_vel;
@@ -411,7 +442,7 @@ impl Vehicle {
         self.pos += self.vel * dt;
 
         let body_torque = self.rot.inverse() * torque;
-        let inertia = Vec3::new(520.0, 2_800.0, 2_550.0);
+        let inertia = Vec3::new(520.0, 2_800.0, 2_550.0) * mass_ratio;
         let body_accel = body_torque / inertia;
         self.ang_vel += (self.rot * body_accel) * dt;
 

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use track::{Circuit, LapTracker, Surface};
-use vehicle::{Camera, CameraMode, Controls, FlatGround, Ground, Vehicle, Wheel, FIXED_DT, UP};
+use vehicle::{Camera, CameraMode, Controls, FlatGround, Ground, Vehicle, VehicleTune, Wheel, FIXED_DT, UP};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -92,7 +92,47 @@ impl Ground for ActiveGround {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CarSpec {
+    id: &'static str,
+    name: &'static str,
+    tune: VehicleTune,
+}
+
+const CARS: &[CarSpec] = &[
+    CarSpec {
+        id: "car", name: "ZENITH R",
+        tune: VehicleTune { mass: 1250.0, engine_scale: 1.0, grip_scale: 1.0, drag_scale: 1.0, steer_scale: 1.0 },
+    },
+    CarSpec {
+        id: "muscle", name: "MUSCLE V8",
+        tune: VehicleTune { mass: 1500.0, engine_scale: 1.18, grip_scale: 0.92, drag_scale: 1.25, steer_scale: 0.92 },
+    },
+    CarSpec {
+        id: "sedan", name: "SPORT SEDAN",
+        tune: VehicleTune { mass: 1450.0, engine_scale: 0.90, grip_scale: 1.00, drag_scale: 1.05, steer_scale: 1.02 },
+    },
+    CarSpec {
+        id: "bosozoku", name: "BOSOZOKU",
+        tune: VehicleTune { mass: 1320.0, engine_scale: 1.00, grip_scale: 1.02, drag_scale: 1.20, steer_scale: 1.00 },
+    },
+    CarSpec {
+        id: "f1", name: "FORMULA 1",
+        tune: VehicleTune { mass: 820.0, engine_scale: 1.30, grip_scale: 1.55, drag_scale: 0.85, steer_scale: 0.80 },
+    },
+    CarSpec {
+        id: "hypercar", name: "HYPERCAR",
+        tune: VehicleTune { mass: 1180.0, engine_scale: 1.45, grip_scale: 1.25, drag_scale: 0.90, steer_scale: 1.00 },
+    },
+];
+
+fn car_index(id: &str) -> Option<usize> {
+    CARS.iter().position(|c| c.id == id)
+}
+
 struct State {
+    asset: SceneAsset,
+    car: CarSpec,
     window: Arc<Window>,
     renderer: Renderer,
     vehicle: Vehicle,
@@ -147,7 +187,7 @@ impl State {
                 "{{\"t\":{:.3},\"x\":{:.3},\"y\":{:.3},\"z\":{:.3},\"fx\":{:.4},\"fz\":{:.4},",
                 "\"vx\":{:.3},\"vz\":{:.3},\"speed\":{:.2},\"gear\":{},\"rpm\":{:.1},",
                 "\"laps\":{},\"lap_time\":{:.3},\"best\":{},\"surface\":\"{}\",\"slip\":{:.3},",
-                "\"throttle\":{:.2},\"steer\":{:.2},\"handbrake\":{},\"fps\":{:.1}}}\n"
+                "\"throttle\":{:.2},\"steer\":{:.2},\"handbrake\":{},\"fps\":{:.1},\"car\":\"{}\"}}\n"
             ),
             self.elapsed,
             self.vehicle.pos.x,
@@ -169,6 +209,7 @@ impl State {
             controls.steer,
             controls.handbrake,
             self.fps,
+            self.car.id,
         );
         let _ = std::fs::write(path, line);
     }
@@ -233,6 +274,7 @@ impl State {
             laps: &self.laps,
             surface,
             ground_name: self.ground.name(),
+            car_name: self.car.name,
             fps: self.fps,
             show_hud: self.show_hud,
         };
@@ -243,8 +285,41 @@ impl State {
 }
 
 struct App {
-    asset: SceneAsset,
+    initial_car: usize,
     state: Option<State>,
+}
+
+impl App {
+    fn switch_car(&mut self, index: usize) {
+        let Some(state) = self.state.as_mut() else { return };
+        let spec = CARS[index];
+        let path = match find_asset(spec.id) {
+            Ok(p) => p,
+            Err(e) => {
+                println!("{} unavailable: {e}", spec.name);
+                return;
+            }
+        };
+        let asset = match asset::load(path) {
+            Ok(a) => a,
+            Err(e) => {
+                println!("{} failed to load: {e}", spec.name);
+                return;
+            }
+        };
+        let corners = [Wheel::FL, Wheel::FR, Wheel::RL, Wheel::RR];
+        let anchors = corners.map(|w| asset.wheels[w as usize].anchor);
+        let radii = corners.map(|w| asset.wheels[w as usize].radius);
+        state.renderer.swap_asset(&asset);
+        state.asset = asset;
+        state.car = spec;
+        state.vehicle = Vehicle::new_tuned(anchors, radii, spec.tune);
+        state.vehicle.pos = state.ground.spawn();
+        state.laps.reset(state.vehicle.pos);
+        state.camera.pos =
+            state.vehicle.pos - (state.vehicle.rot * vehicle::FORWARD) * 5.8 + UP * 2.4;
+        println!("Car: {} ({})", spec.name, spec.id);
+    }
 }
 
 impl ApplicationHandler for App {
@@ -256,24 +331,30 @@ impl ApplicationHandler for App {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("ZENITH R - Racing Engine (WASD / Space / C / R / G / H / Esc)")
+                        .with_title("ZENITH R - Racing Engine (1-6 Cars / WASD / Space / C / R / Esc)")
                         .with_inner_size(winit::dpi::LogicalSize::new(1280, 720)),
                 )
                 .expect("failed to create window"),
         );
-        let renderer = pollster::block_on(Renderer::new(Arc::clone(&window), &self.asset))
+        let car = CARS[self.initial_car];
+        let asset = asset::load(find_asset(car.id).expect("failed to locate car asset"))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            .expect("failed to load car asset");
+        let renderer = pollster::block_on(Renderer::new(Arc::clone(&window), &asset))
             .expect("failed to initialize wgpu renderer");
 
         let corners = [Wheel::FL, Wheel::FR, Wheel::RL, Wheel::RR];
-        let anchors = corners.map(|w| self.asset.wheels[w as usize].anchor);
-        let radii = corners.map(|w| self.asset.wheels[w as usize].radius);
+        let anchors = corners.map(|w| asset.wheels[w as usize].anchor);
+        let radii = corners.map(|w| asset.wheels[w as usize].radius);
         let now = Instant::now();
         let ground = ActiveGround::new(Circuit::default());
-        let mut vehicle = Vehicle::new(anchors, radii);
+        let mut vehicle = Vehicle::new_tuned(anchors, radii, car.tune);
         vehicle.pos = ground.spawn();
         let mut camera = Camera::new();
         camera.pos = vehicle.pos - (vehicle.rot * vehicle::FORWARD) * 5.8 + UP * 2.4;
         self.state = Some(State {
+            asset,
+            car,
             window,
             renderer,
             vehicle,
@@ -293,11 +374,25 @@ impl ApplicationHandler for App {
             telemetry_path: std::env::var_os("RACE_AGENT_TELEMETRY").map(std::path::PathBuf::from),
             last_telemetry: -1.0,
         });
-        println!("Controls: WASD/Arrows drive, Space drift, C camera, R reset, G grip model, H HUD, Esc quit");
+        println!("Car: {} | Controls: 1-6 switch car, WASD/Arrows drive, Space drift, C camera, R reset, G grip, H HUD, Esc quit", car.name);
         event_loop.set_control_flow(ControlFlow::Poll);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let WindowEvent::KeyboardInput {
+            event: KeyEvent { logical_key, state: key_state, repeat: false, .. }, ..
+        } = &event
+        {
+            if *key_state == ElementState::Pressed {
+                if let Key::Character(c) = logical_key.as_ref() {
+                    if let Ok(d) = c.parse::<u32>() {
+                        if (1..=CARS.len() as u32).contains(&d) {
+                            self.switch_car((d - 1) as usize);
+                        }
+                    }
+                }
+            }
+        }
         let Some(state) = self.state.as_mut() else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -380,8 +475,8 @@ impl ApplicationHandler for App {
     }
 }
 
-fn find_asset() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    let rel = std::path::Path::new("assets").join("car.glb");
+fn find_asset(id: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let rel = std::path::Path::new("assets").join(format!("{id}.glb"));
     if let Ok(exe) = std::env::current_exe() {
         let beside_exe = exe.parent().map(|dir| dir.join(&rel));
         if let Some(path) = beside_exe {
@@ -393,7 +488,7 @@ fn find_asset() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     if rel.exists() {
         return Ok(rel);
     }
-    Err("could not find assets/car.glb next to the executable or in the current directory".into())
+    Err(format!("could not find {} next to the executable or in the current directory", rel.display()).into())
 }
 
 fn print_help() {
@@ -407,9 +502,10 @@ Options:
   --steer <-1..1>      Steer for headless simulation (default 0)
   --handbrake          Hold handbrake in headless simulation
   --flat               Use uniform flat grip instead of circuit surfaces
+  --car <id>           Car to drive: car, muscle, sedan, bosozoku, f1, hypercar
   --help               Show this help
 
-In-game: WASD/Arrows drive, Space drift, C camera, R reset, G grip model, H HUD, Esc quit
+In-game: 1-6 switch car, WASD/Arrows drive, Space drift, C camera, R reset, G grip, H HUD, Esc quit
 "#
     );
 }
@@ -419,7 +515,7 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.get(i + 1).cloned()
 }
 
-fn run_headless(asset: &SceneAsset, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn run_headless(asset: &SceneAsset, spec: CarSpec, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let seconds: f32 = arg_value(args, "--sim")
         .ok_or("--sim requires a duration in seconds")?
         .parse()?;
@@ -438,12 +534,13 @@ fn run_headless(asset: &SceneAsset, args: &[String]) -> Result<(), Box<dyn std::
     let corners = [Wheel::FL, Wheel::FR, Wheel::RL, Wheel::RR];
     let anchors = corners.map(|w| asset.wheels[w as usize].anchor);
     let radii = corners.map(|w| asset.wheels[w as usize].radius);
-    let mut vehicle = Vehicle::new(anchors, radii);
+    let mut vehicle = Vehicle::new_tuned(anchors, radii, spec.tune);
     vehicle.pos = ground.spawn();
     let mut laps = LapTracker::new(&ground.circuit);
     let steps = (seconds / FIXED_DT) as usize;
     println!(
-        "Headless sim: {seconds:.2}s @ {:.0} Hz | throttle {:.2} steer {:.2} handbrake {} | {}",
+        "Headless sim: {} | {seconds:.2}s @ {:.0} Hz | throttle {:.2} steer {:.2} handbrake {} | {}",
+        spec.name,
         1.0 / FIXED_DT,
         controls.throttle,
         controls.steer,
@@ -478,13 +575,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_help();
         return Ok(());
     }
-    let asset = asset::load(find_asset()?)
+    let car = match arg_value(&args, "--car") {
+        Some(id) => car_index(&id)
+            .ok_or_else(|| format!("unknown --car '{id}' (choose from: {})",
+                CARS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ")))?,
+        None => 0,
+    };
+    let spec = CARS[car];
+    let asset = asset::load(find_asset(spec.id)?)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if args.iter().any(|a| a == "--sim") {
-        return run_headless(&asset, &args);
+        return run_headless(&asset, spec, &args);
     }
     let event_loop = EventLoop::new()?;
-    let mut app = App { asset, state: None };
+    let mut app = App { initial_car: car, state: None };
     event_loop.run_app(&mut app)?;
     Ok(())
 }
