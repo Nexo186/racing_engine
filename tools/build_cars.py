@@ -702,11 +702,112 @@ def build_f1():
     return "f1", chassis, wheel_specs
 
 
+# --------------------------------------------------------------------------- hypercar
+def build_hypercar():
+    """Low carbon hypercar: wedge nose, teardrop canopy, active rear wing."""
+    reset_scene()
+    paint = material("MAT_HyperPaint", (0.62, 0.66, 0.70), metallic=0.82, roughness=0.16)
+    accent = material("MAT_HyperAccent", (0.85, 0.12, 0.05), metallic=0.45, roughness=0.24)
+    carbon = material("MAT_HyperCarbon", (0.016, 0.019, 0.024), metallic=0.35, roughness=0.38)
+    glass = material("MAT_HyperGlass", (0.018, 0.035, 0.055), metallic=0.25, roughness=0.06)
+    head = material("MAT_HyperHeadlight", (0.92, 0.96, 1.0), metallic=0.0, roughness=0.10,
+                    emission=(0.85, 0.92, 1.0), emission_strength=1.5)
+    tail = material("MAT_HyperTailRed", (0.85, 0.02, 0.03), metallic=0.0, roughness=0.16,
+                    emission=(1.0, 0.03, 0.03), emission_strength=1.8)
+    tire = material("MAT_HyperTire", (0.018, 0.019, 0.022), metallic=0.0, roughness=0.82)
+    rim = material("MAT_HyperRim", (0.22, 0.23, 0.26), metallic=0.88, roughness=0.22)
+    disc = material("MAT_HyperDisc", (0.38, 0.39, 0.42), metallic=0.85, roughness=0.34)
+    caliper = material("MAT_HyperCaliper", (0.90, 0.10, 0.04), metallic=0.35, roughness=0.32)
+
+    front_x, rear_x = 1.48, -1.48
+    half_track = 0.92
+    r_front, r_rear = 0.35, 0.38
+    anchors = {
+        "WHEEL_FL": (front_x, half_track, r_front),
+        "WHEEL_FR": (front_x, -half_track, r_front),
+        "WHEEL_RL": (rear_x, half_track, r_rear),
+        "WHEEL_RR": (rear_x, -half_track, r_rear),
+    }
+    chassis = []
+    # Very low, wide wedge body with broad rear haunches.
+    chassis.append(loft("H_Body", [
+        (2.42, ring(0.84, 0.16, 0.52, shoulder=0.86)),
+        (2.20, ring(0.98, 0.14, 0.66, shoulder=0.90)),
+        (1.48, ring(1.04, 0.14, 0.78, shoulder=0.92)),
+        (0.55, ring(1.02, 0.14, 0.86, shoulder=0.90)),
+        (-0.55, ring(1.05, 0.14, 0.92, shoulder=0.92)),
+        (-1.48, ring(1.10, 0.14, 0.98, shoulder=0.94)),
+        (-2.05, ring(1.04, 0.16, 0.96, shoulder=0.92)),
+        (-2.42, ring(0.94, 0.22, 0.84, shoulder=0.88)),
+    ], paint))
+    # Teardrop canopy flowing into a long engine deck.
+    chassis.append(loft("H_Canopy", [
+        (0.86, [(0, 0.78), (0.68, 0.78), (0.56, 0.86), (-0.56, 0.86), (-0.68, 0.78)]),
+        (0.35, [(0, 0.80), (0.72, 0.80), (0.58, 1.18), (-0.58, 1.18), (-0.72, 0.80)]),
+        (-0.55, [(0, 0.86), (0.74, 0.86), (0.56, 1.20), (-0.56, 1.20), (-0.74, 0.86)]),
+        (-1.45, [(0, 0.90), (0.76, 0.90), (0.58, 1.10), (-0.58, 1.10), (-0.76, 0.90)]),
+        (-2.05, [(0, 0.92), (0.80, 0.92), (0.66, 0.98), (-0.66, 0.98), (-0.80, 0.92)]),
+    ], glass))
+    # Roof scoop / spine and engine-cover vents.
+    chassis.append(box("H_RoofScoop", (0.62, 0.34, 0.10), (-0.18, 0.0, 1.22), paint, bevel=0.03))
+    chassis.append(box("H_RoofScoopInlet", (0.08, 0.24, 0.06), (0.14, 0.0, 1.22), carbon, bevel=0.01))
+    chassis.append(box("H_EngineSpine", (1.05, 0.22, 0.05), (-1.42, 0.0, 1.12), carbon, bevel=0.01))
+    for sx in (-1.05, -1.45, -1.85):
+        chassis.append(box(f"H_EngineVent_{sx}", (0.16, 0.52, 0.025), (sx, 0.0, 1.065), carbon, bevel=0.004))
+    # Carbon front splitter, dive planes and slim LED lamps.
+    chassis.append(box("H_Splitter", (0.34, 2.02, 0.055), (2.42, 0.0, 0.13), carbon, bevel=0.008))
+    for sy in (-1.0, 1.0):
+        chassis.append(box(f"H_DivePlane_{sy}", (0.24, 0.05, 0.10), (2.22, sy, 0.34), carbon,
+                           bevel=0.008, rot=(0.0, 0.0, math.radians(10 * sy))))
+        chassis.append(box(f"H_Headlight_{sy}", (0.07, 0.46, 0.07), (2.39, sy * 0.66, 0.56), head, bevel=0.012))
+    chassis.append(box("H_FrontIntake", (0.07, 1.08, 0.16), (2.42, 0.0, 0.30), carbon, bevel=0.01))
+    # Sculpted side intakes and sills.
+    for sy in (-1.0, 1.0):
+        chassis.append(box(f"H_SideIntake_{sy}", (0.78, 0.07, 0.34), (-0.72, sy * 1.03, 0.66),
+                           carbon, bevel=0.02, rot=(0.0, math.radians(-8), 0.0)))
+        chassis.append(box(f"H_Sill_{sy}", (2.35, 0.12, 0.10), (-0.05, sy * 1.04, 0.18), carbon, bevel=0.01))
+        chassis.append(box(f"H_Mirror_{sy}", (0.16, 0.18, 0.08), (0.68, sy * 1.06, 0.98), paint, bevel=0.02))
+    # Full-width rear light bar, center exhausts and aggressive diffuser.
+    chassis.append(box("H_TailBar", (0.06, 1.72, 0.10), (-2.43, 0.0, 0.72), tail, bevel=0.01))
+    chassis.append(box("H_RearPanel", (0.07, 1.88, 0.28), (-2.42, 0.0, 0.52), carbon, bevel=0.01))
+    for i, sy in enumerate((-0.21, -0.07, 0.07, 0.21)):
+        chassis.append(cyl(f"H_Exhaust_{i}", 0.052, 0.16, (-2.48, sy, 0.42), carbon, axis="X", verts=18))
+    chassis.append(box("H_Diffuser", (0.66, 1.72, 0.06), (-2.32, 0.0, 0.20), carbon, bevel=0.01,
+                       rot=(0.0, math.radians(16), 0.0)))
+    for fi in range(-3, 4):
+        chassis.append(box(f"H_DiffuserFin_{fi}", (0.58, 0.022, 0.26), (-2.32, fi * 0.24, 0.32),
+                           carbon, bevel=0.004, rot=(0.0, math.radians(16), 0.0)))
+    # Active-style rear wing on twin pylons.
+    for sy in (-0.34, 0.34):
+        chassis.append(rod(f"H_WingPylon_{sy}", (-2.08, sy, 0.92), (-2.30, sy, 1.18), 0.035, carbon))
+    chassis.append(box("H_ActiveWing", (0.42, 1.72, 0.055), (-2.38, 0.0, 1.24), paint, bevel=0.012,
+                       rot=(0.0, math.radians(16), 0.0)))
+    chassis.append(box("H_WingStripe", (0.10, 1.68, 0.058), (-2.52, 0.0, 1.30), accent, bevel=0.004,
+                       rot=(0.0, math.radians(16), 0.0)))
+    for sy in (-0.88, 0.88):
+        chassis.append(box(f"H_WingEndplate_{sy}", (0.50, 0.03, 0.22), (-2.38, sy, 1.24), carbon, bevel=0.01))
+
+    cut_wheel_arches(chassis[0], [(anchor, r_front if "F" in name else r_rear)
+                                  for name, anchor in anchors.items()])
+    for name, anchor in anchors.items():
+        r = r_front if "F" in name else r_rear
+        chassis.append(arch_lip(f"H_Arch_{name}", anchor, r, 1.03 if anchor[1] > 0 else -1.03, carbon))
+
+    wheel_specs = {}
+    for wname, anchor in anchors.items():
+        r = r_front if "F" in wname else r_rear
+        w = 0.30 if "F" in wname else 0.36
+        wheel_specs[wname] = (anchor, make_wheel(wname[:-2], anchor, r, w,
+                                                 (tire, rim, disc, caliper, accent), spokes=7, style="sport"))
+    return "hypercar", chassis, wheel_specs
+
+
 BUILDERS = {
     "muscle": build_muscle,
     "sedan": build_sedan,
     "bosozoku": build_bosozoku,
     "f1": build_f1,
+    "hypercar": build_hypercar,
 }
 
 

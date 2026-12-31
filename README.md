@@ -13,8 +13,7 @@ Press `1`–`6` while playing, or launch with `--car <id>`:
 | `3` | `sedan` | Sport Sedan | Heavier 4-door, calmer steering |
 | `4` | `bosozoku` | Bosozoku | Long-nose street coupe with reduced grip and aero drag |
 | `5` | `f1` | Formula 1 | Lightweight open-wheel car with very high grip |
-
-The Hypercar slot is reserved in the catalog and activates as its model lands.
+| `6` | `hypercar` | Hypercar | Low carbon wedge with the strongest engine and high grip |
 
 ## Features
 
@@ -86,7 +85,7 @@ The stream atomically updates `vision/latest.png`, `vision/frame.raw` (RGB24) an
 
 ```text
 assets/car.glb        ZENITH R exported from Blender (5 nodes, 25 PBR materials)
-assets/*.glb          Muscle, sedan, bosozoku and F1 models (5 nodes each)
+assets/*.glb          Muscle, sedan, bosozoku, F1 and hypercar models (5 nodes each)
 tools/build_cars.py   Procedural Blender Python factory for the additional cars
 tools/export_car.py   Blender -> glTF-Binary export script (+Y up, axle-centered wheels)
 src/main.rs           winit loop, 120 Hz accumulator, input, headless CLI
