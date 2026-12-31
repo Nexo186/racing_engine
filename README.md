@@ -46,7 +46,8 @@ vehicles/
 
 ### Rendering (`src/renderer.rs`, `src/hud.rs`)
 - Camera-relative view-projection (`model_pos - camera_pos`) ready for open-world chunking.
-- WGSL PBR-lite shading (GGX specular, metallic/roughness, hemisphere ambient, rim light, emissive), ACES filmic tone mapping, and 4× MSAA.
+- WGSL PBR-lite shading (GGX specular, metallic/roughness, hemisphere ambient, rim light, emissive), `KHR_materials_clearcoat` automotive paint, ACES filmic tone mapping, and 4× MSAA.
+- Procedural cars rebuilt with a hard-surface detail pass: beveled panels, shut lines, handles, vents/grille slats, projectors, fasteners, hood pins, aero hardware, and detailed wheels.
 - Dynamic brake/reverse lights and always-on headlights driven from the glTF material names.
 - Ground contact shadow and a skid-mark trail emitted from tire slip.
 - Dependency-free bitmap-font GPU HUD: speed, gear, RPM bar, lap times, surface, drift indicator, FPS, and control hints.

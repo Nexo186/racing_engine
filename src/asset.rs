@@ -19,6 +19,10 @@ pub struct Material {
     pub emissive: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    /// KHR_materials_clearcoat clearcoatFactor (0 when absent).
+    pub clearcoat: f32,
+    /// KHR_materials_clearcoat clearcoatRoughnessFactor.
+    pub clearcoat_roughness: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -108,11 +112,27 @@ fn read_indices(accessor: &gltf::Accessor<'_>, buffers: &[gltf::buffer::Data]) -
         .collect()
 }
 
+fn clearcoat_factors(mat: &gltf::Material<'_>) -> (f32, f32) {
+    let Some(ext) = mat.extension_value("KHR_materials_clearcoat") else {
+        return (0.0, 0.0);
+    };
+    let factor = ext
+        .get("clearcoatFactor")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    let roughness = ext
+        .get("clearcoatRoughnessFactor")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    (factor.clamp(0.0, 1.0), roughness.clamp(0.0, 1.0))
+}
+
 fn convert_material(mat: &gltf::Material<'_>) -> Material {
     let pbr = mat.pbr_metallic_roughness();
     let base_color = pbr.base_color_factor();
     let emissive_rgb = mat.emissive_factor();
     let strength = mat.emissive_strength().unwrap_or(1.0);
+    let (clearcoat, clearcoat_roughness) = clearcoat_factors(mat);
     Material {
         name: mat.name().unwrap_or("UNNAMED").to_string(),
         base_color,
@@ -124,6 +144,8 @@ fn convert_material(mat: &gltf::Material<'_>) -> Material {
         ],
         metallic: pbr.metallic_factor(),
         roughness: pbr.roughness_factor(),
+        clearcoat,
+        clearcoat_roughness,
     }
 }
 
@@ -254,7 +276,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<SceneAsset, String> {
 pub struct MaterialUniform {
     pub base_color: [f32; 4],
     pub emissive: [f32; 4],
-    pub params: [f32; 4], // metallic, roughness, pad, pad
+    pub params: [f32; 4], // metallic, roughness, clearcoat, clearcoat_roughness
 }
 
 impl MaterialUniform {
@@ -262,7 +284,38 @@ impl MaterialUniform {
         Self {
             base_color: m.base_color,
             emissive: m.emissive,
-            params: [m.metallic, m.roughness, 0.0, 0.0],
+            params: [m.metallic, m.roughness, m.clearcoat, m.clearcoat_roughness],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn procedural_paint_materials_export_clearcoat() {
+        for id in ["muscle", "sedan", "bosozoku", "formula", "hypercar"] {
+            let path = format!("{}/vehicles/{id}/car.glb", env!("CARGO_MANIFEST_DIR"));
+            let scene = load(&path).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let paint = scene
+                .materials
+                .iter()
+                .find(|m| m.name.contains("Paint"))
+                .unwrap_or_else(|| panic!("{id}: paint material missing"));
+            assert!(
+                paint.clearcoat > 0.8,
+                "{id} paint clearcoat = {}",
+                paint.clearcoat
+            );
+            assert!(
+                paint.clearcoat_roughness < 0.12,
+                "{id} clearcoat roughness = {}",
+                paint.clearcoat_roughness
+            );
+            let uniform = MaterialUniform::from(paint);
+            assert_eq!(uniform.params[2], paint.clearcoat);
+            assert_eq!(uniform.params[3], paint.clearcoat_roughness);
         }
     }
 }

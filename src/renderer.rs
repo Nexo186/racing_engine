@@ -66,7 +66,7 @@ struct Model { model: mat4x4<f32> };
 struct Mat {
     base_color: vec4<f32>,
     emissive: vec4<f32>,
-    params: vec4<f32>, // metallic, roughness
+    params: vec4<f32>, // metallic, roughness, clearcoat, clearcoat_roughness
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> model: Model;
@@ -123,13 +123,32 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
     let diffuse = kd * albedo / 3.14159265;
 
+    // Clear-coat layer (KHR_materials_clearcoat): a sharp dielectric GGX sheet
+    // over the base paint, attenuated by its own Fresnel term.
+    let coat = clamp(mat.params.z, 0.0, 1.0);
+    let coat_roughness = clamp(mat.params.w, 0.03, 1.0);
+    let coat_a = coat_roughness * coat_roughness;
+    let coat_a2 = coat_a * coat_a;
+    let coat_denom = ndh * ndh * (coat_a2 - 1.0) + 1.0;
+    let coat_d = coat_a2 / (3.14159265 * coat_denom * coat_denom + 0.00001);
+    let coat_k = (coat_roughness + 1.0) * (coat_roughness + 1.0) / 8.0;
+    let coat_g = (ndv / (ndv * (1.0 - coat_k) + coat_k)) * (ndl / (ndl * (1.0 - coat_k) + coat_k));
+    let coat_f0 = vec3<f32>(0.04);
+    let coat_f = coat_f0 + (vec3<f32>(1.0) - coat_f0) * pow(1.0 - vdh, 5.0);
+    let coat_spec = select(vec3<f32>(0.0),
+        (coat_d * coat_g * coat_f) / (4.0 * ndv * ndl + 0.0001) * coat,
+        coat > 0.001);
+    let base_attenuation = vec3<f32>(1.0) - coat_f * coat;
+
     let sun = vec3<f32>(2.6, 2.4, 2.1);
     let sky = mix(vec3<f32>(0.03, 0.045, 0.08), vec3<f32>(0.28, 0.36, 0.52), n.y * 0.5 + 0.5);
     let rim = pow(1.0 - ndv, 3.0) * (0.25 + 0.75 * max(dot(n, l), 0.0));
-    var color = (diffuse + spec) * sun * ndl
-        + albedo * (1.0 - metallic * 0.65) * sky * 0.45
-        + f0 * sky * 0.35 * (1.0 - roughness)
+    var color = (diffuse + spec) * base_attenuation * sun * ndl
+        + coat_spec * sun * ndl
+        + albedo * (1.0 - metallic * 0.65) * sky * 0.45 * base_attenuation
+        + f0 * sky * 0.35 * (1.0 - roughness) * base_attenuation
         + f0 * sky * rim * 0.8
+        + coat_f0 * sky * coat * (1.0 - coat_roughness) * 1.6
         + mat.emissive.rgb;
 
     return vec4<f32>(to_display(color, frame.params.w), 1.0);

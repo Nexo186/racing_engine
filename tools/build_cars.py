@@ -29,13 +29,19 @@ def reset_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def material(name, color, metallic=0.0, roughness=0.5, emission=None, emission_strength=1.0):
+def material(name, color, metallic=0.0, roughness=0.5, emission=None, emission_strength=1.0,
+             coat=0.0, coat_roughness=0.08):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*color, 1.0)
     bsdf.inputs["Metallic"].default_value = metallic
     bsdf.inputs["Roughness"].default_value = roughness
+    # Real automotive clear coat; exported as KHR_materials_clearcoat.
+    if "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = coat
+    if "Coat Roughness" in bsdf.inputs:
+        bsdf.inputs["Coat Roughness"].default_value = coat_roughness
     if emission is not None:
         bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
         bsdf.inputs["Emission Strength"].default_value = emission_strength
@@ -48,7 +54,7 @@ def _finish(obj, mat, bevel=0.0, smooth_angle=35.0):
     if bevel > 0.0:
         mod = obj.modifiers.new("Bevel", "BEVEL")
         mod.width = bevel
-        mod.segments = 2
+        mod.segments = 3
         mod.limit_method = "ANGLE"
         bpy.context.view_layer.objects.active = obj
         bpy.ops.object.modifier_apply(modifier=mod.name)
@@ -184,6 +190,83 @@ def rod(name, p1, p2, radius, mat):
     return _finish(o, mat, bevel=0.0, smooth_angle=30.0)
 
 
+def seam_loop(prefix, points, radius, mat):
+    """Closed dark panel-gap loop in 3D (door shut lines, decklid outlines)."""
+    parts = []
+    for i in range(len(points)):
+        a, b = points[i], points[(i + 1) % len(points)]
+        parts.append(rod(f"{prefix}_Seam{i}", a, b, radius, mat))
+    return parts
+
+
+def slat_row(prefix, start, count, spacing, size, mat, axis="z", rot=(0.0, 0.0, 0.0)):
+    """Repeated thin vent/grille slats offset along X or Z."""
+    parts = []
+    for i in range(count):
+        loc = list(start)
+        loc[0 if axis == "x" else 2] += spacing * i
+        parts.append(box(f"{prefix}_Slat{i}", size, tuple(loc), mat, bevel=0.004, rot=rot))
+    return parts
+
+
+def fastener_row(prefix, positions, mat, radius=0.018):
+    """Small side-facing fasteners/bolts (axis along Y)."""
+    return [cyl(f"{prefix}_Bolt{i}", radius, 0.028, pos, mat, axis="Y", verts=12)
+            for i, pos in enumerate(positions)]
+
+
+def add_road_car_details(prefix, chassis, anchors, seam_mat, bright_mat, *,
+                         side_y, door_x, sill_z, shoulder_z,
+                         hood_front, hood_rear, hood_z_front, hood_z_rear,
+                         grille_x, grille_z, light_z,
+                         fuel_x=None, antenna_x=None, antenna_z=1.45,
+                         rear_door_x=None):
+    """Hard-surface detailing shared by the road cars: shut lines, handles,
+    hood/deck seams, pins, grille slats, projector lamps, fuel cap, antenna."""
+    for side in (-1.0, 1.0):
+        y = side * side_y
+        # Door shut line(s)
+        door_xs = [door_x[0], door_x[1]]
+        if rear_door_x is not None:
+            door_xs = [door_x[0], door_x[1], rear_door_x]
+        for dx in door_xs:
+            chassis.append(rod(f"{prefix}_DoorSeam_{side}_{dx}", (dx, y, sill_z), (dx, y, shoulder_z),
+                               0.008, seam_mat))
+        chassis.append(rod(f"{prefix}_DoorTop_{side}", (door_xs[0], y, shoulder_z),
+                           (door_xs[-1], y, shoulder_z), 0.008, seam_mat))
+        # Handles centered on each door.
+        handle_xs = [door_x[0] - 0.28]
+        if rear_door_x is not None:
+            handle_xs.append((door_x[1] + rear_door_x) * 0.5)
+        for hx in handle_xs:
+            chassis.append(box(f"{prefix}_Handle_{side}_{hx}", (0.17, 0.045, 0.035),
+                               (hx, y + side * 0.012, shoulder_z - 0.09), bright_mat, bevel=0.008))
+        # Hood and decklid shut lines following the top surface.
+        for hy in (-0.60, 0.60):
+            chassis.append(rod(f"{prefix}_HoodSeam_{side}_{hy}",
+                               (hood_front, hy, hood_z_front), (hood_rear, hy, hood_z_rear),
+                               0.007, seam_mat))
+        # Hood pins.
+        for px, pz in ((hood_front + 0.12, hood_z_front), (hood_rear - 0.08, hood_z_rear)):
+            chassis.append(cyl(f"{prefix}_HoodPin_{side}_{px}", 0.022, 0.025,
+                               (px, side * 0.52, pz + 0.012), bright_mat, axis="Z", verts=10))
+        if fuel_x is not None:
+            chassis.append(cyl(f"{prefix}_FuelCap_{side}", 0.055, 0.025,
+                               (fuel_x, y + side * 0.006, shoulder_z - 0.04), bright_mat,
+                               axis="Y", verts=20))
+    # Grille slats and projector lamp internals.
+    chassis.extend(slat_row(f"{prefix}_Grille", (grille_x, 0.0, grille_z - 0.07), 4, 0.055,
+                            (0.035, 0.92, 0.022), seam_mat, axis="z"))
+    for li, ly in enumerate((-0.52, -0.20, 0.20, 0.52)):
+        chassis.append(cyl(f"{prefix}_Projector{li}", 0.045, 0.045,
+                           (grille_x + 0.03, ly, light_z), bright_mat, axis="X", verts=16))
+    # Shark-fin antenna.
+    if antenna_x is not None:
+        chassis.append(box(f"{prefix}_Antenna", (0.22, 0.025, 0.12), (antenna_x, 0.0, antenna_z),
+                           seam_mat, bevel=0.008))
+    return chassis
+
+
 def make_wheel(prefix, anchor, radius, width, mats, spokes=5, style="mag"):
     """Return wheel parts centered on the axle (local origin), axis along Blender Y."""
     parts = []
@@ -218,6 +301,13 @@ def make_wheel(prefix, anchor, radius, width, mats, spokes=5, style="mag"):
                     rot=(0.0, -ang, 0.0),
                 )
             )
+    # Lug nuts on both faces.
+    for face in (-1.0, 1.0):
+        for s in range(5):
+            ang = 2.0 * PI * s / 5.0 + 0.31
+            parts.append(cyl(f"{prefix}_Lug{face}_{s}", radius * 0.045, width * 0.10,
+                             (math.cos(ang) * radius * 0.24, face * width * 0.50,
+                              math.sin(ang) * radius * 0.24), accent, axis="Y", verts=10))
     # Brake rotor and caliper offset slightly inboard toward the car center.
     side = 1.0 if anchor[1] > 0 else -1.0
     parts.append(cyl(prefix + "_Disc", radius * 0.56, 0.022, (0, -side * width * 0.18, 0), disc, axis="Y", verts=28))
@@ -318,7 +408,8 @@ def preview(car_name, out_png):
 def build_muscle():
     """1970s American muscle coupe: long hood, boxy flared quarters, ducktail."""
     reset_scene()
-    paint = material("MAT_MusclePaint", (0.52, 0.045, 0.035), metallic=0.55, roughness=0.22)
+    paint = material("MAT_MusclePaint", (0.52, 0.045, 0.035), metallic=0.35, roughness=0.30,
+                     coat=1.0, coat_roughness=0.06)
     stripe = material("MAT_MuscleStripe", (0.02, 0.022, 0.026), metallic=0.15, roughness=0.35)
     carbon = material("MAT_MuscleMatte", (0.025, 0.027, 0.032), metallic=0.10, roughness=0.62)
     chrome = material("MAT_MuscleChrome", (0.80, 0.83, 0.88), metallic=0.95, roughness=0.14)
@@ -394,6 +485,13 @@ def build_muscle():
     for sy in (-1.0, 1.0):
         chassis.append(box(f"M_Rocker_{sy}", (2.30, 0.12, 0.10), (0.0, sy, 0.25), carbon, bevel=0.01))
         chassis.append(box(f"M_Mirror_{sy}", (0.16, 0.20, 0.10), (0.56, sy * 1.06, 1.12), paint, bevel=0.02))
+    add_road_car_details("M", chassis, anchors, carbon, chrome,
+                         side_y=1.02, door_x=(0.65, -0.75), sill_z=0.38, shoulder_z=0.82,
+                         hood_front=2.10, hood_rear=0.70, hood_z_front=0.90, hood_z_rear=1.005,
+                         grille_x=2.51, grille_z=0.55, light_z=0.67,
+                         fuel_x=-1.85, antenna_x=-0.90, antenna_z=1.50)
+    chassis.extend(slat_row("M_DeckVent", (-1.95, 0.0, 0.97), 5, 0.11,
+                            (0.05, 0.72, 0.025), carbon, axis="x"))
     # Cut real wheel wells and add subtle arch trim.
     cut_wheel_arches(chassis[0], [(anchor, r_front if "F" in name else r_rear)
                                   for name, anchor in anchors.items()])
@@ -414,7 +512,8 @@ def build_muscle():
 def build_sedan():
     """4-door JDM sport sedan: upright greenhouse, carbon hood, subtle lip wing."""
     reset_scene()
-    paint = material("MAT_SedanPaint", (0.52, 0.62, 0.76), metallic=0.68, roughness=0.22)
+    paint = material("MAT_SedanPaint", (0.52, 0.62, 0.76), metallic=0.35, roughness=0.32,
+                     coat=1.0, coat_roughness=0.08)
     carbon = material("MAT_SedanCarbon", (0.030, 0.033, 0.038), metallic=0.25, roughness=0.42)
     trim = material("MAT_SedanTrim", (0.07, 0.075, 0.085), metallic=0.55, roughness=0.35)
     glass = material("MAT_SedanGlass", (0.025, 0.045, 0.065), metallic=0.20, roughness=0.08)
@@ -480,6 +579,13 @@ def build_sedan():
         chassis.append(box(f"S_TailLight_{sy}", (0.05, 0.42, 0.12), (-2.37, sy, 0.70), tail, bevel=0.01))
     for sy in (-0.48, 0.48):
         chassis.append(cyl(f"S_Exhaust_{sy}", 0.055, 0.14, (-2.37, sy, 0.28), trim, axis="X", verts=18))
+    add_road_car_details("S", chassis, anchors, trim, trim,
+                         side_y=0.96, door_x=(0.55, -0.05), sill_z=0.38, shoulder_z=0.84,
+                         hood_front=2.00, hood_rear=0.85, hood_z_front=0.945, hood_z_rear=0.945,
+                         grille_x=2.37, grille_z=0.52, light_z=0.70,
+                         fuel_x=-1.75, antenna_x=-0.65, antenna_z=1.50,
+                         rear_door_x=-0.85)
+    chassis.append(box("S_Badge", (0.035, 0.24, 0.07), (2.375, 0.0, 0.52), paint, bevel=0.006))
 
     cut_wheel_arches(chassis[0], [(anchor, r) for anchor in anchors.values()])
     for name, anchor in anchors.items():
@@ -496,8 +602,9 @@ def build_sedan():
 def build_bosozoku():
     """Bosozoku JDM street coupe: long nose, giant trunk wing, vertical pipes."""
     reset_scene()
-    paint = material("MAT_BosoPaint", (0.42, 0.08, 0.52), metallic=0.60, roughness=0.20)
-    accent = material("MAT_BosoAccent", (0.95, 0.55, 0.04), metallic=0.35, roughness=0.30)
+    paint = material("MAT_BosoPaint", (0.42, 0.08, 0.52), metallic=0.35, roughness=0.28,
+                     coat=1.0, coat_roughness=0.07)
+    accent = material("MAT_BosoAccent", (0.95, 0.55, 0.04), metallic=0.30, roughness=0.30, coat=0.7, coat_roughness=0.08)
     carbon = material("MAT_BosoCarbon", (0.025, 0.027, 0.032), metallic=0.25, roughness=0.42)
     chrome = material("MAT_BosoChrome", (0.82, 0.85, 0.90), metallic=0.96, roughness=0.12)
     glass = material("MAT_BosoGlass", (0.02, 0.04, 0.06), metallic=0.20, roughness=0.08)
@@ -575,6 +682,13 @@ def build_bosozoku():
     for sy in (-1.05, 1.05):
         chassis.append(box(f"B_Skirt_{sy}", (2.40, 0.14, 0.12), (0.08, sy, 0.20), accent, bevel=0.01))
         chassis.append(box(f"B_Mirror_{sy}", (0.16, 0.20, 0.09), (0.52, sy * 1.06, 1.14), carbon, bevel=0.02))
+    add_road_car_details("B", chassis, anchors, carbon, chrome,
+                         side_y=1.00, door_x=(0.55, -0.75), sill_z=0.38, shoulder_z=0.82,
+                         hood_front=2.25, hood_rear=0.65, hood_z_front=0.81, hood_z_rear=0.95,
+                         grille_x=2.64, grille_z=0.46, light_z=0.64,
+                         fuel_x=-1.80, antenna_x=-0.95, antenna_z=1.44)
+    chassis.extend(fastener_row("B_Wing", [(-2.32, 1.045, 1.62), (-2.32, 1.045, 1.78),
+                                           (-2.32, -1.045, 1.62), (-2.32, -1.045, 1.78)], chrome))
 
     cut_wheel_arches(chassis[0], [(anchor, r_front if "F" in name else r_rear)
                                   for name, anchor in anchors.items()])
@@ -591,8 +705,9 @@ def build_bosozoku():
 def build_f1():
     """Open-wheel single seater: exposed wheels, halo, wings, floor and diffuser."""
     reset_scene()
-    paint = material("MAT_F1Paint", (0.02, 0.28, 0.55), metallic=0.55, roughness=0.20)
-    accent = material("MAT_F1Accent", (0.95, 0.32, 0.03), metallic=0.45, roughness=0.24)
+    paint = material("MAT_F1Paint", (0.02, 0.28, 0.55), metallic=0.25, roughness=0.25,
+                     coat=0.9, coat_roughness=0.05)
+    accent = material("MAT_F1Accent", (0.95, 0.32, 0.03), metallic=0.30, roughness=0.26, coat=0.8, coat_roughness=0.06)
     carbon = material("MAT_F1Carbon", (0.018, 0.021, 0.027), metallic=0.30, roughness=0.42)
     floor_mat = material("MAT_F1Floor", (0.030, 0.033, 0.040), metallic=0.20, roughness=0.55)
     glass = material("MAT_F1Visor", (0.015, 0.030, 0.045), metallic=0.45, roughness=0.08)
@@ -692,6 +807,22 @@ def build_f1():
     # Mirrors.
     for sy in (-1.0, 1.0):
         chassis.append(box(f"F1_Mirror_{sy}", (0.10, 0.16, 0.07), (0.52, sy * 0.52, 1.16), carbon, bevel=0.015))
+        chassis.append(rod(f"F1_MirrorStalk_{sy}", (0.46, sy * 0.38, 1.12), (0.52, sy * 0.48, 1.16), 0.012, carbon))
+    # Hard-surface aero/cockpit hardware: floor edge, plank, cameras, antenna, steering wheel.
+    chassis.append(box("F1_FloorEdgeL", (3.70, 0.05, 0.10), (-0.25, 0.69, 0.20), accent, bevel=0.008))
+    chassis.append(box("F1_FloorEdgeR", (3.70, 0.05, 0.10), (-0.25, -0.69, 0.20), accent, bevel=0.008))
+    chassis.append(box("F1_Plank", (2.40, 0.34, 0.025), (-0.25, 0.0, 0.145), accent, bevel=0.004))
+    for sy in (-1.0, 1.0):
+        chassis.append(box(f"F1_NoseCamera_{sy}", (0.16, 0.07, 0.07), (1.86, sy * 0.20, 0.82), carbon, bevel=0.01))
+        chassis.append(cyl(f"F1_CameraLens_{sy}", 0.022, 0.03, (1.95, sy * 0.20, 0.82), glass, axis="X", verts=14))
+    chassis.append(box("F1_TCam", (0.16, 0.07, 0.07), (-0.42, 0.0, 1.42), accent, bevel=0.01))
+    chassis.append(rod("F1_Pitot", (1.55, 0.0, 0.96), (1.82, 0.0, 1.08), 0.012, carbon))
+    chassis.append(torus("F1_SteeringWheel", 0.16, 0.022, (-0.12, 0.0, 1.12), carbon,
+                         scale=(0.45, 1.0, 1.0), rot=(0.0, math.radians(68), 0.0)))
+    chassis.extend(fastener_row("F1_Floor", [(1.15, 0.70, 0.22), (0.35, 0.70, 0.22),
+                                             (-0.75, 0.70, 0.22), (-1.75, 0.70, 0.22),
+                                             (1.15, -0.70, 0.22), (0.35, -0.70, 0.22),
+                                             (-0.75, -0.70, 0.22), (-1.75, -0.70, 0.22)], accent, radius=0.015))
 
     wheel_specs = {}
     for wname, anchor in anchors.items():
@@ -706,8 +837,9 @@ def build_f1():
 def build_hypercar():
     """Low carbon hypercar: wedge nose, teardrop canopy, active rear wing."""
     reset_scene()
-    paint = material("MAT_HyperPaint", (0.62, 0.66, 0.70), metallic=0.82, roughness=0.16)
-    accent = material("MAT_HyperAccent", (0.85, 0.12, 0.05), metallic=0.45, roughness=0.24)
+    paint = material("MAT_HyperPaint", (0.62, 0.66, 0.70), metallic=0.65, roughness=0.22,
+                     coat=1.0, coat_roughness=0.04)
+    accent = material("MAT_HyperAccent", (0.85, 0.12, 0.05), metallic=0.30, roughness=0.26, coat=0.8, coat_roughness=0.06)
     carbon = material("MAT_HyperCarbon", (0.016, 0.019, 0.024), metallic=0.35, roughness=0.38)
     glass = material("MAT_HyperGlass", (0.018, 0.035, 0.055), metallic=0.25, roughness=0.06)
     head = material("MAT_HyperHeadlight", (0.92, 0.96, 1.0), metallic=0.0, roughness=0.10,
@@ -786,6 +918,13 @@ def build_hypercar():
                        rot=(0.0, math.radians(16), 0.0)))
     for sy in (-0.88, 0.88):
         chassis.append(box(f"H_WingEndplate_{sy}", (0.50, 0.03, 0.22), (-2.38, sy, 1.24), carbon, bevel=0.01))
+    add_road_car_details("H", chassis, anchors, carbon, carbon,
+                         side_y=1.03, door_x=(0.45, -0.85), sill_z=0.35, shoulder_z=0.84,
+                         hood_front=2.10, hood_rear=0.60, hood_z_front=0.70, hood_z_rear=0.89,
+                         grille_x=2.46, grille_z=0.30, light_z=0.56,
+                         fuel_x=-1.80, antenna_x=-1.70, antenna_z=1.17)
+    chassis.extend(fastener_row("H_Splitter", [(2.48, -0.72, 0.13), (2.48, -0.36, 0.13),
+                                               (2.48, 0.36, 0.13), (2.48, 0.72, 0.13)], accent, radius=0.016))
 
     cut_wheel_arches(chassis[0], [(anchor, r_front if "F" in name else r_rear)
                                   for name, anchor in anchors.items()])

@@ -9,7 +9,7 @@ winit = "0.30.13"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
-gltf = { version = "1.4", features = ["KHR_materials_emissive_strength"] }
+gltf = { version = "1.4", features = ["KHR_materials_emissive_strength", "extensions"] }
 serde = { version = "1", features = ["derive"] }
 ron = "0.8"
 
