@@ -159,6 +159,31 @@ def arch_lip(name, anchor, radius, side_y, mat):
     return _finish(o, mat, bevel=0.0, smooth_angle=45.0)
 
 
+def torus(name, major_radius, minor_radius, loc, mat, scale=(1.0, 1.0, 1.0), rot=(0.0, 0.0, 0.0)):
+    bpy.ops.mesh.primitive_torus_add(major_segments=40, minor_segments=10,
+                                     major_radius=major_radius, minor_radius=minor_radius,
+                                     location=loc, rotation=rot)
+    o = bpy.context.active_object
+    o.name = name
+    o.scale = scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    return _finish(o, mat, bevel=0.0, smooth_angle=45.0)
+
+
+def rod(name, p1, p2, radius, mat):
+    """Cylinder between two points (suspension wishbones, wing pylons, halo struts)."""
+    a, b = Vector(p1), Vector(p2)
+    mid = (a + b) * 0.5
+    length = (b - a).length
+    bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=radius, depth=length, location=mid)
+    o = bpy.context.active_object
+    o.name = name
+    o.rotation_mode = "QUATERNION"
+    o.rotation_quaternion = Vector((0.0, 0.0, 1.0)).rotation_difference((b - a).normalized())
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    return _finish(o, mat, bevel=0.0, smooth_angle=30.0)
+
+
 def make_wheel(prefix, anchor, radius, width, mats, spokes=5, style="mag"):
     """Return wheel parts centered on the axle (local origin), axis along Blender Y."""
     parts = []
@@ -562,10 +587,126 @@ def build_bosozoku():
     return "bosozoku", chassis, wheel_specs
 
 
+# --------------------------------------------------------------------------- formula 1
+def build_f1():
+    """Open-wheel single seater: exposed wheels, halo, wings, floor and diffuser."""
+    reset_scene()
+    paint = material("MAT_F1Paint", (0.02, 0.28, 0.55), metallic=0.55, roughness=0.20)
+    accent = material("MAT_F1Accent", (0.95, 0.32, 0.03), metallic=0.45, roughness=0.24)
+    carbon = material("MAT_F1Carbon", (0.018, 0.021, 0.027), metallic=0.30, roughness=0.42)
+    floor_mat = material("MAT_F1Floor", (0.030, 0.033, 0.040), metallic=0.20, roughness=0.55)
+    glass = material("MAT_F1Visor", (0.015, 0.030, 0.045), metallic=0.45, roughness=0.08)
+    tire = material("MAT_F1Tire", (0.016, 0.017, 0.020), metallic=0.0, roughness=0.78)
+    rim = material("MAT_F1Rim", (0.10, 0.11, 0.13), metallic=0.75, roughness=0.30)
+    disc = material("MAT_F1Disc", (0.42, 0.43, 0.46), metallic=0.80, roughness=0.35)
+    caliper = material("MAT_F1Caliper", (0.95, 0.28, 0.02), metallic=0.35, roughness=0.35)
+    rain_light = material("MAT_F1RainLight", (1.0, 0.03, 0.03), metallic=0.0, roughness=0.20,
+                          emission=(1.0, 0.02, 0.02), emission_strength=2.2)
+
+    front_x, rear_x = 1.55, -1.55
+    half_track = 0.95
+    r_front, r_rear = 0.36, 0.38
+    anchors = {
+        "WHEEL_FL": (front_x, half_track, r_front),
+        "WHEEL_FR": (front_x, -half_track, r_front),
+        "WHEEL_RL": (rear_x, half_track, r_rear),
+        "WHEEL_RR": (rear_x, -half_track, r_rear),
+    }
+    chassis = []
+    # Flat floor and diffuser.
+    chassis.append(box("F1_Floor", (4.55, 1.35, 0.06), (0.05, 0.0, 0.18), floor_mat, bevel=0.01))
+    chassis.append(box("F1_Diffuser", (0.72, 1.28, 0.06), (-2.38, 0.0, 0.28), carbon, bevel=0.01,
+                       rot=(0.0, math.radians(18), 0.0)))
+    for fi in range(-2, 3):
+        chassis.append(box(f"F1_DiffuserFin_{fi}", (0.62, 0.025, 0.28), (-2.38, fi * 0.28, 0.42),
+                           carbon, bevel=0.005, rot=(0.0, math.radians(18), 0.0)))
+    # Narrow raised nose into the monocoque.
+    chassis.append(loft("F1_Nose", [
+        (2.62, ring(0.10, 0.42, 0.58, shoulder=0.75)),
+        (2.30, ring(0.17, 0.36, 0.64, shoulder=0.80)),
+        (1.80, ring(0.23, 0.34, 0.76, shoulder=0.82)),
+        (1.25, ring(0.31, 0.32, 0.92, shoulder=0.84)),
+        (0.55, ring(0.36, 0.30, 1.02, shoulder=0.86)),
+        (-0.55, ring(0.38, 0.28, 1.04, shoulder=0.86)),
+        (-1.45, ring(0.36, 0.30, 1.00, shoulder=0.84)),
+        (-2.05, ring(0.28, 0.36, 0.92, shoulder=0.82)),
+        (-2.35, ring(0.18, 0.42, 0.80, shoulder=0.78)),
+    ], paint))
+    # Sidepods with inlet openings.
+    for sy in (-1.0, 1.0):
+        chassis.append(box(f"F1_Sidepod_{sy}", (1.45, 0.42, 0.46), (-0.62, sy * 0.52, 0.55),
+                           paint, bevel=0.06))
+        chassis.append(box(f"F1_PodInlet_{sy}", (0.55, 0.06, 0.28), (-0.25, sy * 0.74, 0.58),
+                           carbon, bevel=0.01))
+        chassis.append(box(f"F1_Bargeboard_{sy}", (0.42, 0.035, 0.34), (0.58, sy * 0.68, 0.42),
+                           carbon, bevel=0.005))
+    # Cockpit opening, driver helmet/visor and headrest.
+    chassis.append(box("F1_Cockpit", (1.05, 0.58, 0.10), (-0.25, 0.0, 1.03), carbon, bevel=0.03))
+    chassis.append(cyl("F1_Helmet", 0.19, 0.24, (-0.42, 0.0, 1.08), accent, axis="Z", verts=24, bevel=0.02))
+    chassis.append(box("F1_Visor", (0.20, 0.30, 0.08), (-0.30, 0.0, 1.13), glass, bevel=0.015,
+                       rot=(0.0, math.radians(-12), 0.0)))
+    chassis.append(box("F1_Headrest", (0.28, 0.46, 0.20), (-0.72, 0.0, 1.10), carbon, bevel=0.04))
+    # Halo hoop + center/aft struts.
+    chassis.append(torus("F1_Halo", 0.48, 0.045, (-0.30, 0.0, 1.18), paint,
+                         scale=(1.40, 0.78, 0.62)))
+    chassis.append(rod("F1_HaloFront", (0.38, 0.0, 1.18), (0.55, 0.0, 0.98), 0.035, paint))
+    chassis.append(rod("F1_HaloAftL", (-0.62, 0.28, 1.16), (-0.82, 0.30, 0.98), 0.032, paint))
+    chassis.append(rod("F1_HaloAftR", (-0.62, -0.28, 1.16), (-0.82, -0.30, 0.98), 0.032, paint))
+    # Airbox and shark fin / engine cover spine.
+    chassis.append(loft("F1_Airbox", [
+        (0.05, ring(0.20, 1.08, 1.30, shoulder=0.72)),
+        (-0.45, ring(0.22, 1.06, 1.38, shoulder=0.74)),
+        (-0.95, ring(0.20, 1.02, 1.32, shoulder=0.74)),
+    ], paint))
+    chassis.append(box("F1_AirboxInlet", (0.18, 0.28, 0.14), (0.02, 0.0, 1.22), carbon, bevel=0.02))
+    chassis.append(box("F1_SharkFin", (1.45, 0.035, 0.42), (-1.55, 0.0, 1.22), paint, bevel=0.01,
+                       rot=(0.0, math.radians(7), 0.0)))
+    # Multi-element front wing.
+    chassis.append(box("F1_FrontWingMain", (0.38, 2.02, 0.045), (2.72, 0.0, 0.24), carbon, bevel=0.008,
+                       rot=(0.0, math.radians(-8), 0.0)))
+    chassis.append(box("F1_FrontWingFlap", (0.26, 1.92, 0.04), (2.60, 0.0, 0.36), paint, bevel=0.008,
+                       rot=(0.0, math.radians(-18), 0.0)))
+    for sy in (-1.02, 1.02):
+        chassis.append(box(f"F1_FrontEndplate_{sy}", (0.48, 0.025, 0.24), (2.68, sy, 0.32),
+                           accent, bevel=0.008))
+    chassis.append(rod("F1_NosePylonL", (2.42, 0.09, 0.34), (2.30, 0.14, 0.62), 0.022, carbon))
+    chassis.append(rod("F1_NosePylonR", (2.42, -0.09, 0.34), (2.30, -0.14, 0.62), 0.022, carbon))
+    # Rear wing assembly.
+    for sy in (-0.20, 0.20):
+        chassis.append(rod(f"F1_RearPylon_{sy}", (-2.12, sy, 0.92), (-2.42, sy, 1.32), 0.035, carbon))
+    chassis.append(box("F1_RearWingMain", (0.36, 1.08, 0.05), (-2.48, 0.0, 1.42), paint, bevel=0.01,
+                       rot=(0.0, math.radians(20), 0.0)))
+    chassis.append(box("F1_RearWingDRS", (0.24, 1.02, 0.045), (-2.63, 0.0, 1.58), accent, bevel=0.008,
+                       rot=(0.0, math.radians(32), 0.0)))
+    for sy in (-0.56, 0.56):
+        chassis.append(box(f"F1_RearEndplate_{sy}", (0.58, 0.03, 0.42), (-2.52, sy, 1.48), carbon, bevel=0.01))
+    chassis.append(box("F1_RainLight", (0.05, 0.16, 0.10), (-2.72, 0.0, 1.18), rain_light, bevel=0.01))
+    # Suspension wishbones and steering/track rods.
+    for name, (x, y, z) in anchors.items():
+        r = r_front if "F" in name else r_rear
+        side = 1.0 if y > 0 else -1.0
+        in_x = x + (0.28 if x > 0 else -0.28)
+        chassis.append(rod(f"F1_SuspUpper_{name}", (in_x, side * 0.30, z + 0.16), (x, y - side * 0.10, z + 0.12), 0.022, carbon))
+        chassis.append(rod(f"F1_SuspLower_{name}", (in_x, side * 0.30, z - 0.16), (x, y - side * 0.10, z - 0.12), 0.022, carbon))
+        chassis.append(rod(f"F1_SuspDiagonal_{name}", (x + (0.34 if x > 0 else -0.34), side * 0.32, z), (x, y - side * 0.10, z), 0.020, carbon))
+    # Mirrors.
+    for sy in (-1.0, 1.0):
+        chassis.append(box(f"F1_Mirror_{sy}", (0.10, 0.16, 0.07), (0.52, sy * 0.52, 1.16), carbon, bevel=0.015))
+
+    wheel_specs = {}
+    for wname, anchor in anchors.items():
+        r = r_front if "F" in wname else r_rear
+        w = 0.30 if "F" in wname else 0.34
+        wheel_specs[wname] = (anchor, make_wheel(wname[:-2], anchor, r, w,
+                                                 (tire, rim, disc, caliper, accent), spokes=6, style="sport"))
+    return "f1", chassis, wheel_specs
+
+
 BUILDERS = {
     "muscle": build_muscle,
     "sedan": build_sedan,
     "bosozoku": build_bosozoku,
+    "f1": build_f1,
 }
 
 
