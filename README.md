@@ -8,12 +8,28 @@ Press `1`–`6` while playing, or launch with `--car <id>`:
 
 | Key | ID | Car | Character |
 |---|---|---|---|
-| `1` | `car` | ZENITH R | Balanced AWD JDM supercar |
+| `1` | `zenith_r` | ZENITH R | Balanced AWD JDM supercar |
 | `2` | `muscle` | Muscle V8 | Heavy, torquier, more drag |
 | `3` | `sedan` | Sport Sedan | Heavier 4-door, calmer steering |
 | `4` | `bosozoku` | Bosozoku | Long-nose street coupe with reduced grip and aero drag |
-| `5` | `f1` | Formula 1 | Lightweight open-wheel car with very high grip |
+| `5` | `formula` | Formula 1 | Lightweight open-wheel car with very high grip |
 | `6` | `hypercar` | Hypercar | Low carbon wedge with the strongest engine and high grip |
+
+Aliases: `car` → `zenith_r`, `f1` → `formula`.
+
+Each vehicle is a self-contained directory with its mesh and validated physics parameters:
+
+```text
+vehicles/
+├── zenith_r/  (car.glb + config.ron)
+├── muscle/
+├── sedan/
+├── bosozoku/
+├── formula/
+└── hypercar/
+```
+
+`VehicleConfig` (`src/vehicle.rs`) carries mass, dimensions, engine/RPM/gear ratios, steering, suspension, weight distribution, aero, tires, brakes, drive split and inertias. The physics implementation is model-agnostic and reads all vehicle-specific values from that config.
 
 ## Features
 
@@ -42,7 +58,7 @@ Press `1`–`6` while playing, or launch with `--car <id>`:
 cargo run --release
 ```
 
-Requires a Vulkan-capable GPU/driver (loads system `vulkan-1.dll` at runtime; no Vulkan SDK needed to build). It looks for the selected car's GLB under `assets/` next to the executable or in the current working directory.
+Requires a Vulkan-capable GPU/driver (loads system `vulkan-1.dll` at runtime; no Vulkan SDK needed to build). It looks for `vehicles/<id>/car.glb` and `vehicles/<id>/config.ron` next to the executable or in the current working directory.
 
 | Input | Action |
 |---|---|
@@ -84,8 +100,8 @@ The stream atomically updates `vision/latest.png`, `vision/frame.raw` (RGB24) an
 ## Project layout
 
 ```text
-assets/car.glb        ZENITH R exported from Blender (5 nodes, 25 PBR materials)
-assets/*.glb          Muscle, sedan, bosozoku, F1 and hypercar models (5 nodes each)
+vehicles/*/car.glb    Six 5-node car models
+vehicles/*/config.ron Per-vehicle VehicleConfig parameters
 tools/build_cars.py   Procedural Blender Python factory for the additional cars
 tools/export_car.py   Blender -> glTF-Binary export script (+Y up, axle-centered wheels)
 src/main.rs           winit loop, 120 Hz accumulator, input, headless CLI
@@ -101,7 +117,7 @@ src/hud.rs            5x7 bitmap font and GPU HUD quads
 The ZENITH R comes from a Blender scene:
 
 ```bash
-blender -b path/to/scene.blend -P tools/export_car.py -- assets/car.glb
+blender -b path/to/scene.blend -P tools/export_car.py -- vehicles/zenith_r/car.glb
 ```
 
 The additional cars are procedural Blender models built and exported by Python inside Blender:
@@ -110,7 +126,7 @@ The additional cars are procedural Blender models built and exported by Python i
 & "D:\Blender\blender.exe" -b -P tools/build_cars.py -- muscle
 & "D:\Blender\blender.exe" -b -P tools/build_cars.py -- all
 ```
-The scene needs collections `CAR_Body`, `CAR_Details`, `CAR_Wheels` and `WHEEL_*_ROOT` empties; output defaults to `assets/car.glb` relative to the repository root.
+The scene needs collections `CAR_Body`, `CAR_Details`, `CAR_Wheels` and `WHEEL_*_ROOT` empties; output defaults to `vehicles/zenith_r/car.glb` relative to the repository root.
 
 ## Chunking hook
 

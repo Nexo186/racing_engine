@@ -20,7 +20,7 @@ import sys
 from mathutils import Vector
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ASSETS = os.path.join(ROOT, "assets")
+VEHICLES = os.path.join(ROOT, "vehicles")
 PI = math.pi
 
 
@@ -699,7 +699,7 @@ def build_f1():
         w = 0.30 if "F" in wname else 0.34
         wheel_specs[wname] = (anchor, make_wheel(wname[:-2], anchor, r, w,
                                                  (tire, rim, disc, caliper, accent), spokes=6, style="sport"))
-    return "f1", chassis, wheel_specs
+    return "formula", chassis, wheel_specs
 
 
 # --------------------------------------------------------------------------- hypercar
@@ -806,9 +806,10 @@ BUILDERS = {
     "muscle": build_muscle,
     "sedan": build_sedan,
     "bosozoku": build_bosozoku,
-    "f1": build_f1,
+    "formula": build_f1,
     "hypercar": build_hypercar,
 }
+ALIASES = {"f1": "formula"}
 
 
 def main():
@@ -818,8 +819,9 @@ def main():
         targets = list(BUILDERS.keys())
     preview_path = os.environ.get("CAR_PREVIEW")
     for key in targets:
+        key = ALIASES.get(key, key)
         name, chassis, wheels = BUILDERS[key]()
-        out = os.path.join(ASSETS, name + ".glb")
+        out = os.path.join(VEHICLES, name, "car.glb")
         if len(argv) > 1 and argv[0] != "all" and argv[1].lower().endswith(".glb"):
             out = os.path.abspath(argv[1])
         export_car(name, chassis, wheels, out)

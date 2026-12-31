@@ -8,7 +8,7 @@ glTF export_yup mapping -> +X forward, +Y up, +Z right (left = -Z).
 Wheel node translations carry the axle centers straight from the Blender wheel roots.
 
 Usage (open the .blend with Blender, pass the optional output path after `--`):
-  blender -b path/to/scene.blend -P tools/export_car.py -- assets/car.glb
+  blender -b path/to/scene.blend -P tools/export_car.py -- vehicles/zenith_r/car.glb
 """
 
 import bpy
@@ -18,7 +18,7 @@ from mathutils import Matrix
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-OUT = os.path.abspath(args[0]) if args else os.path.join(REPO, "assets", "car.glb")
+OUT = os.path.abspath(args[0]) if args else os.path.join(REPO, "vehicles", "zenith_r", "car.glb")
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 
 scene = bpy.context.scene

@@ -4,6 +4,8 @@
 //! The `Ground` trait is the single seam for swapping the flat y=0 plane for chunks.
 
 use glam::{Mat4, Quat, Vec3, Vec4};
+use serde::Deserialize;
+use std::path::Path;
 
 pub const FIXED_DT: f32 = 1.0 / 120.0;
 pub const UP: Vec3 = Vec3::Y;
@@ -40,30 +42,159 @@ impl Ground for FlatGround {
     }
 }
 
-/// Per-car setup applied to mass, power, grip, aero and steering.
-#[derive(Clone, Copy, Debug)]
-pub struct VehicleTune {
+/// Vehicle-specific parameters loaded from `vehicles/<id>/config.ron`.
+///
+/// Physics code in this module is deliberately model-agnostic: every mass,
+/// powertrain, chassis, tire and aero value it needs comes from this config.
+#[derive(Clone, Debug, Deserialize)]
+pub struct VehicleConfig {
+    pub display_name: String,
     pub mass: f32,
-    pub engine_scale: f32,
-    pub grip_scale: f32,
-    pub drag_scale: f32,
-    pub steer_scale: f32,
+    pub wheelbase: f32,
+    pub track_width: f32,
+    /// Peak engine torque in Nm; the normalized curve shape lives in `engine_torque`.
+    pub engine_torque: f32,
+    pub max_rpm: f32,
+    pub idle_rpm: f32,
+    pub upshift_rpm: f32,
+    pub downshift_rpm: f32,
+    pub gear_ratios: Vec<f32>,
+    pub final_drive: f32,
+    /// Steering angle (radians) at standstill before speed-sensitive reduction.
+    pub steering_limit: f32,
+    pub suspension_stiffness: f32,
+    pub suspension_damping: f32,
+    pub anti_roll_stiffness: f32,
+    /// Fraction of static weight carried by the front axle, in (0, 1).
+    pub front_weight_distribution: f32,
+    /// Quadratic drag coefficient used by `-aero_coefficient * |v| * v`.
+    pub aero_coefficient: f32,
+    pub rolling_resistance: f32,
+    pub lateral_tire_stiffness: f32,
+    pub dry_grip: f32,
+    pub handbrake_grip: f32,
+    pub brake_force: f32,
+    pub front_brake_bias: f32,
+    pub handbrake_force: f32,
+    pub reverse_force: f32,
+    /// Fraction of drive torque sent to the front axle, in [0, 1].
+    pub front_drive_share: f32,
+    pub roll_inertia: f32,
+    pub pitch_inertia: f32,
+    pub yaw_inertia: f32,
 }
 
-impl Default for VehicleTune {
+impl VehicleConfig {
+    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let config: Self = ron::from_str(&text)
+            .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+        config.validate().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("mass", self.mass),
+            ("wheelbase", self.wheelbase),
+            ("track_width", self.track_width),
+            ("engine_torque", self.engine_torque),
+            ("max_rpm", self.max_rpm),
+            ("idle_rpm", self.idle_rpm),
+            ("upshift_rpm", self.upshift_rpm),
+            ("downshift_rpm", self.downshift_rpm),
+            ("final_drive", self.final_drive),
+            ("steering_limit", self.steering_limit),
+            ("suspension_stiffness", self.suspension_stiffness),
+            ("suspension_damping", self.suspension_damping),
+            ("anti_roll_stiffness", self.anti_roll_stiffness),
+            ("aero_coefficient", self.aero_coefficient),
+            ("lateral_tire_stiffness", self.lateral_tire_stiffness),
+            ("dry_grip", self.dry_grip),
+            ("handbrake_grip", self.handbrake_grip),
+            ("brake_force", self.brake_force),
+            ("handbrake_force", self.handbrake_force),
+            ("reverse_force", self.reverse_force),
+            ("roll_inertia", self.roll_inertia),
+            ("pitch_inertia", self.pitch_inertia),
+            ("yaw_inertia", self.yaw_inertia),
+        ];
+        for (name, value) in positive {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("{name} must be finite and positive, got {value}"));
+            }
+        }
+        if self.rolling_resistance < 0.0 || !self.rolling_resistance.is_finite() {
+            return Err("rolling_resistance must be finite and non-negative".into());
+        }
+        if self.gear_ratios.is_empty()
+            || self.gear_ratios.iter().any(|r| !r.is_finite() || *r <= 0.0)
+        {
+            return Err("gear_ratios must contain at least one positive ratio".into());
+        }
+        if !(self.idle_rpm < self.downshift_rpm
+            && self.downshift_rpm < self.upshift_rpm
+            && self.upshift_rpm < self.max_rpm)
+        {
+            return Err("rpm points must satisfy idle < downshift < upshift < max".into());
+        }
+        for (name, value) in [
+            ("front_weight_distribution", self.front_weight_distribution),
+            ("front_brake_bias", self.front_brake_bias),
+            ("front_drive_share", self.front_drive_share),
+        ] {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(format!("{name} must be in [0, 1], got {value}"));
+            }
+        }
+        if self.front_weight_distribution == 0.0 || self.front_weight_distribution == 1.0 {
+            return Err("front_weight_distribution must be strictly between 0 and 1".into());
+        }
+        Ok(())
+    }
+}
+
+impl Default for VehicleConfig {
+    /// ZENITH R defaults; also the config used by unit tests.
     fn default() -> Self {
         Self {
+            display_name: "ZENITH R".into(),
             mass: 1250.0,
-            engine_scale: 1.0,
-            grip_scale: 1.0,
-            drag_scale: 1.0,
-            steer_scale: 1.0,
+            wheelbase: 2.75,
+            track_width: 1.70,
+            engine_torque: 385.0,
+            max_rpm: 8000.0,
+            idle_rpm: 950.0,
+            upshift_rpm: 7100.0,
+            downshift_rpm: 3100.0,
+            gear_ratios: vec![3.20, 2.05, 1.45, 1.10, 0.88, 0.72],
+            final_drive: 3.40,
+            steering_limit: 0.38,
+            suspension_stiffness: 46_000.0,
+            suspension_damping: 4_800.0,
+            anti_roll_stiffness: 10_000.0,
+            front_weight_distribution: 0.505,
+            aero_coefficient: 0.42,
+            rolling_resistance: 6.0,
+            lateral_tire_stiffness: 2_400.0,
+            dry_grip: 1.45,
+            handbrake_grip: 0.32,
+            brake_force: 15_000.0,
+            front_brake_bias: 0.60,
+            handbrake_force: 9_000.0,
+            reverse_force: 4_200.0,
+            front_drive_share: 0.35,
+            roll_inertia: 520.0,
+            pitch_inertia: 2_550.0,
+            yaw_inertia: 2_800.0,
         }
     }
 }
 
 pub struct Vehicle {
-    pub tune: VehicleTune,
+    pub config: VehicleConfig,
     pub pos: Vec3,
     pub vel: Vec3,
     pub rot: Quat,
@@ -82,10 +213,6 @@ pub struct Vehicle {
     pub rpm: f32,
     pub braking: bool,
 
-    mass: f32,
-    spring_k: f32,
-    damper_c: f32,
-    anti_roll_k: f32,
     rest_length: [f32; 4],
     shift_timer: f32,
 }
@@ -94,69 +221,51 @@ const MAX_COMPRESSION: f32 = 0.22;
 const MAX_DROOP: f32 = 0.10;
 const MAX_SUSP_LOAD: f32 = 24_000.0;
 const GRAVITY: f32 = 9.81;
-const ROLLING: f32 = 6.0;
-const DRAG_K: f32 = 0.42;
-const LAT_STIFFNESS: f32 = 2_400.0;
-const GRIP_DRY: f32 = 1.45;
-const GRIP_HANDBRAKE: f32 = 0.32;
-const BRAKE_FORCE: f32 = 15_000.0;
-const HANDBRAKE_FORCE: f32 = 9_000.0;
-const REVERSE_FORCE: f32 = 4_200.0;
 const REVERSE_SPEED: f32 = 0.8;
-
-// Simplified 6-speed automatic drivetrain.
-const GEAR_RATIOS: [f32; 6] = [3.20, 2.05, 1.45, 1.10, 0.88, 0.72];
-const FINAL_DRIVE: f32 = 3.40;
 const DRIVETRAIN_EFF: f32 = 0.90;
-const IDLE_RPM: f32 = 950.0;
-const REDLINE_RPM: f32 = 8_000.0;
-const UPSHIFT_RPM: f32 = 7_100.0;
-const DOWNSHIFT_RPM: f32 = 3_100.0;
-/// Torque curve (rpm, Nm) for a naturally-aspirated JDM V10-ish engine.
-const TORQUE_CURVE: [(f32, f32); 6] = [
-    (900.0, 240.0),
-    (2_000.0, 300.0),
-    (3_500.0, 355.0),
-    (5_200.0, 385.0),
-    (6_800.0, 360.0),
-    (8_000.0, 290.0),
+
+/// Normalized torque-curve shape: (fraction of max_rpm, fraction of engine_torque).
+/// Peak torque and redline are vehicle-specific (`VehicleConfig`); the shape is shared.
+const TORQUE_SHAPE: [(f32, f32); 6] = [
+    (0.1125, 0.623),
+    (0.2500, 0.779),
+    (0.4375, 0.922),
+    (0.6500, 1.000),
+    (0.8500, 0.935),
+    (1.0000, 0.753),
 ];
 
-fn engine_torque(rpm: f32) -> f32 {
-    let r = rpm.clamp(TORQUE_CURVE[0].0, TORQUE_CURVE[TORQUE_CURVE.len() - 1].0);
-    for pair in TORQUE_CURVE.windows(2) {
-        if r <= pair[1].0 {
-            let t = (r - pair[0].0) / (pair[1].0 - pair[0].0);
-            return pair[0].1 + t * (pair[1].1 - pair[0].1);
+fn engine_torque(rpm: f32, config: &VehicleConfig) -> f32 {
+    let frac = (rpm / config.max_rpm).clamp(TORQUE_SHAPE[0].0, 1.0);
+    let mut shape = TORQUE_SHAPE[TORQUE_SHAPE.len() - 1].1;
+    for pair in TORQUE_SHAPE.windows(2) {
+        if frac <= pair[1].0 {
+            let t = (frac - pair[0].0) / (pair[1].0 - pair[0].0);
+            shape = pair[0].1 + t * (pair[1].1 - pair[0].1);
+            break;
         }
     }
-    TORQUE_CURVE[TORQUE_CURVE.len() - 1].1
+    shape * config.engine_torque
 }
 
 impl Vehicle {
     #[allow(dead_code)]
     pub fn new(anchors: [Vec3; 4], radii: [f32; 4]) -> Self {
-        Self::new_tuned(anchors, radii, VehicleTune::default())
+        Self::new_with_config(anchors, radii, VehicleConfig::default())
     }
 
-    pub fn new_tuned(anchors: [Vec3; 4], radii: [f32; 4], tune: VehicleTune) -> Self {
-        let mass = tune.mass;
-        let spring_k = 46_000.0;
-        let damper_c = 4_800.0;
-        let anti_roll_k = 10_000.0;
-
-        // Balance static axle loads by lever arm so the car settles level with zero pitch torque.
-        let front_x = (anchors[0].x + anchors[1].x) * 0.5;
-        let rear_x = (anchors[2].x + anchors[3].x) * 0.5;
-        let wheelbase = front_x - rear_x;
-        let weight = mass * GRAVITY;
-        let front_eq = weight * (-rear_x) / wheelbase * 0.5 / spring_k;
-        let rear_eq = weight * front_x / wheelbase * 0.5 / spring_k;
+    pub fn new_with_config(anchors: [Vec3; 4], radii: [f32; 4], config: VehicleConfig) -> Self {
+        debug_assert!(config.validate().is_ok(), "invalid vehicle config");
+        let weight = config.mass * GRAVITY;
+        let spring_k = config.suspension_stiffness;
+        let front_eq = weight * config.front_weight_distribution * 0.5 / spring_k;
+        let rear_eq = weight * (1.0 - config.front_weight_distribution) * 0.5 / spring_k;
         let eq = [front_eq, front_eq, rear_eq, rear_eq];
         let rest_length = std::array::from_fn(|i| radii[i] + eq[i]);
+        let idle_rpm = config.idle_rpm;
 
         Self {
-            tune,
+            config,
             pos: Vec3::ZERO,
             vel: Vec3::ZERO,
             rot: Quat::IDENTITY,
@@ -170,12 +279,8 @@ impl Vehicle {
             eq_compression: eq,
             slip: [0.0; 4],
             gear: 1,
-            rpm: IDLE_RPM,
+            rpm: idle_rpm,
             braking: false,
-            mass,
-            spring_k,
-            damper_c,
-            anti_roll_k,
             rest_length,
             shift_timer: 0.0,
         }
@@ -191,7 +296,7 @@ impl Vehicle {
         self.spin_angle = [0.0; 4];
         self.slip = [0.0; 4];
         self.gear = 1;
-        self.rpm = IDLE_RPM;
+        self.rpm = self.config.idle_rpm;
         self.braking = false;
         self.shift_timer = 0.0;
     }
@@ -207,26 +312,27 @@ impl Vehicle {
 
     fn update_transmission(&mut self, dt: f32, forward_speed: f32, controls: &Controls) {
         self.shift_timer = (self.shift_timer - dt).max(0.0);
+        let cfg = &self.config;
         let reverse = controls.throttle < 0.0 && forward_speed < REVERSE_SPEED && !controls.handbrake;
         if reverse {
             self.gear = 0;
-            self.rpm = (IDLE_RPM + (-forward_speed) * 42.0).min(REDLINE_RPM);
+            self.rpm = (cfg.idle_rpm + (-forward_speed) * 42.0).min(cfg.max_rpm);
             return;
         }
-        if self.gear == 0 {
+        if self.gear == 0 || (self.gear as usize) > cfg.gear_ratios.len() {
             self.gear = 1;
         }
-        let ratio = GEAR_RATIOS[(self.gear - 1) as usize];
+        let ratio = cfg.gear_ratios[(self.gear - 1) as usize];
         let wheel_rpm = (forward_speed.abs() / (2.0 * std::f32::consts::PI * self.radii[0])) * 60.0
             * ratio
-            * FINAL_DRIVE;
-        self.rpm = wheel_rpm.max(IDLE_RPM).min(REDLINE_RPM);
+            * cfg.final_drive;
+        self.rpm = wheel_rpm.max(cfg.idle_rpm).min(cfg.max_rpm);
 
         if self.shift_timer <= 0.0 {
-            if self.rpm > UPSHIFT_RPM && (self.gear as usize) < GEAR_RATIOS.len() {
+            if self.rpm > cfg.upshift_rpm && (self.gear as usize) < cfg.gear_ratios.len() {
                 self.gear += 1;
                 self.shift_timer = 0.22;
-            } else if self.rpm < DOWNSHIFT_RPM && self.gear > 1 {
+            } else if self.rpm < cfg.downshift_rpm && self.gear > 1 {
                 self.gear -= 1;
                 self.shift_timer = 0.22;
             }
@@ -239,35 +345,35 @@ impl Vehicle {
         let forward_speed = (self.rot * FORWARD).dot(self.vel);
         self.update_transmission(dt, forward_speed, controls);
 
-        let max_steer = 0.38 * self.tune.steer_scale / (1.0 + speed * 0.055);
+        let max_steer = self.config.steering_limit / (1.0 + speed * 0.055);
         let target_steer = controls.steer * max_steer;
         self.steer_angle += (target_steer - self.steer_angle) * (10.0 * dt).min(1.0);
 
         let chassis_up = self.rot * UP;
         let susp_down = -chassis_up;
-        let mut linear_force = Vec3::new(0.0, -self.mass * GRAVITY, 0.0);
+        let mut linear_force = Vec3::new(0.0, -self.config.mass * GRAVITY, 0.0);
         let mut torque = Vec3::ZERO;
 
         // Torque at the driven wheels from the engine curve and active gear.
         let drive_total = if self.gear == 0 {
-            controls.throttle.min(0.0) * REVERSE_FORCE * self.tune.engine_scale
+            controls.throttle.min(0.0) * self.config.reverse_force
         } else {
-            let ratio = GEAR_RATIOS[(self.gear - 1) as usize];
+            let gear_idx = ((self.gear.max(1) as usize) - 1)
+                .min(self.config.gear_ratios.len().saturating_sub(1));
+            let ratio = self.config.gear_ratios.get(gear_idx).copied().unwrap_or(1.0);
             let wheel_r = (self.radii[2] + self.radii[3]) * 0.5;
             let clutch = (forward_speed.abs() / 1.5).clamp(0.78, 1.0);
             controls.throttle.max(0.0)
-                * engine_torque(self.rpm)
+                * engine_torque(self.rpm, &self.config)
                 * ratio
-                * FINAL_DRIVE
+                * self.config.final_drive
                 * DRIVETRAIN_EFF
                 / wheel_r
                 * clutch
-                * self.tune.engine_scale
         };
         self.braking = controls.throttle < 0.0 && forward_speed >= REVERSE_SPEED;
-        let mass_ratio = self.tune.mass / 1250.0;
         let brake_total = if self.braking {
-            -controls.throttle * BRAKE_FORCE * mass_ratio
+            -controls.throttle * self.config.brake_force
         } else {
             0.0
         };
@@ -326,7 +432,8 @@ impl Vehicle {
             let compression_rate = v_wheel.dot(susp_down);
             self.compression[i] = compression;
 
-            let load = (self.spring_k * compression + self.damper_c * compression_rate)
+            let load = (self.config.suspension_stiffness * compression
+                + self.config.suspension_damping * compression_rate)
                 .clamp(0.0, MAX_SUSP_LOAD);
             let susp_force = normal * load;
             linear_force += susp_force;
@@ -343,7 +450,8 @@ impl Vehicle {
         // Anti-roll bars transfer load across each axle to oppose body roll.
         for (left, right) in [(0usize, 1usize), (2usize, 3usize)] {
             if hit_ground[left] && hit_ground[right] {
-                let delta = ((self.compression[left] - self.compression[right]) * self.anti_roll_k)
+                let delta = ((self.compression[left] - self.compression[right])
+                    * self.config.anti_roll_stiffness)
                     .clamp(-3_500.0, 3_500.0);
                 let up = steered[left];
                 let f_l = up * delta;
@@ -369,17 +477,25 @@ impl Vehicle {
             let v_lat = v_wheel.dot(right);
 
             let mu = if controls.handbrake && i >= 2 {
-                GRIP_HANDBRAKE
+                self.config.handbrake_grip
             } else {
-                GRIP_DRY
-            } * surface_grips[i] * self.tune.grip_scale;
+                self.config.dry_grip
+            } * surface_grips[i];
             // Friction circle: one shared traction budget for longitudinal + lateral force.
             let max_force = load * mu;
 
-            let drive_share = if i < 2 { 0.175 } else { 0.325 };
-            let brake_share = if i < 2 { 0.30 } else { 0.20 };
+            let drive_share = if i < 2 {
+                self.config.front_drive_share * 0.5
+            } else {
+                (1.0 - self.config.front_drive_share) * 0.5
+            };
+            let brake_share = if i < 2 {
+                self.config.front_brake_bias * 0.5
+            } else {
+                (1.0 - self.config.front_brake_bias) * 0.5
+            };
             let handbrake_rear = controls.handbrake && i >= 2;
-            let mut long_desired = -ROLLING * v_long;
+            let mut long_desired = -self.config.rolling_resistance * v_long;
             if drive_total != 0.0 {
                 let drive_factor = if handbrake_rear { 0.35 } else { 1.0 };
                 long_desired += drive_total * drive_share * drive_factor;
@@ -388,13 +504,13 @@ impl Vehicle {
                 long_desired -= brake_total * brake_share;
             }
             if handbrake_rear {
-                long_desired -= v_long.signum() * HANDBRAKE_FORCE * 0.25;
+                long_desired -= v_long.signum() * self.config.handbrake_force * 0.25;
             }
 
             // Friction circle. Normally lateral grip has priority so throttle on corner
             // exit cannot spin the car; with the handbrake, longitudinal force wins to
             // deliberately break rear traction.
-            let lat_desired = -v_lat * LAT_STIFFNESS;
+            let lat_desired = -v_lat * self.config.lateral_tire_stiffness;
             let (lat_force, long_budget) = if handbrake_rear {
                 let long = long_desired.clamp(-max_force, max_force);
                 let budget = (max_force * max_force - long * long).max(0.0).sqrt();
@@ -425,24 +541,30 @@ impl Vehicle {
             self.spin_angle[i] -= (v_long / self.radii[i]) * dt * lock;
         }
 
-        // Aerodynamic drag: -k_drag * |v| * v
-        linear_force -= self.vel * (DRAG_K * self.tune.drag_scale * speed);
+        // Aerodynamic drag: -aero_coefficient * |v| * v
+        linear_force -= self.vel * (self.config.aero_coefficient * speed);
 
-        // Body-space yaw / roll / pitch damping; handbrake loosens yaw for controllable drifts.
+        // Body-space yaw / roll / pitch damping, scaled by each car's inertia.
+        // Handbrake loosens yaw damping for controllable drifts.
         let body_ang = self.rot.inverse() * self.ang_vel;
         let damp_body = Vec3::new(
-            body_ang.x * 1_200.0,
-            body_ang.y * if controls.handbrake { 500.0 } else { 2_600.0 },
-            body_ang.z * 1_100.0,
+            body_ang.x * 1_200.0 * self.config.roll_inertia / 520.0,
+            body_ang.y * if controls.handbrake { 500.0 } else { 2_600.0 }
+                * self.config.yaw_inertia / 2800.0,
+            body_ang.z * 1_100.0 * self.config.pitch_inertia / 2550.0,
         );
         torque -= self.rot * damp_body;
 
-        let accel = linear_force / self.mass;
+        let accel = linear_force / self.config.mass;
         self.vel += accel * dt;
         self.pos += self.vel * dt;
 
         let body_torque = self.rot.inverse() * torque;
-        let inertia = Vec3::new(520.0, 2_800.0, 2_550.0) * mass_ratio;
+        let inertia = Vec3::new(
+            self.config.roll_inertia,
+            self.config.yaw_inertia,
+            self.config.pitch_inertia,
+        );
         let body_accel = body_torque / inertia;
         self.ang_vel += (self.rot * body_accel) * dt;
 
@@ -586,6 +708,30 @@ mod tests {
     }
 
     #[test]
+    fn shipped_vehicle_configs_parse_and_validate() {
+        for id in ["zenith_r", "muscle", "sedan", "bosozoku", "formula", "hypercar"] {
+            let path = format!("{}/vehicles/{id}/config.ron", env!("CARGO_MANIFEST_DIR"));
+            let cfg = VehicleConfig::load_from_path(&path)
+                .unwrap_or_else(|e| panic!("{id} config: {e}"));
+            assert!(!cfg.display_name.is_empty());
+            assert!(!cfg.gear_ratios.is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_vehicle_configs_are_rejected() {
+        let mut bad = VehicleConfig::default();
+        bad.mass = 0.0;
+        assert!(bad.validate().is_err());
+        let mut bad = VehicleConfig::default();
+        bad.gear_ratios.clear();
+        assert!(bad.validate().is_err());
+        let mut bad = VehicleConfig::default();
+        bad.front_weight_distribution = 1.25;
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
     fn settles_without_nan() {
         let mut v = test_vehicle();
         let ground = FlatGround { grip: 1.0 };
@@ -623,7 +769,7 @@ mod tests {
         let ctrl = Controls { throttle: 1.0, ..Default::default() };
         drive(&mut v, 120 * 30, &ctrl);
         assert!(v.gear >= 4, "expected high gear, got {}", v.gear);
-        assert!(v.rpm <= REDLINE_RPM + 1.0, "rpm = {}", v.rpm);
+        assert!(v.rpm <= v.config.max_rpm + 1.0, "rpm = {}", v.rpm);
         assert!(v.speed_kmh() > 180.0 && v.speed_kmh() < 300.0, "top speed = {}", v.speed_kmh());
     }
 
