@@ -100,6 +100,7 @@ fn car_index(id: &str) -> Option<usize> {
     let canonical = match id {
         "car" => "zenith_r",
         "f1" => "formula",
+        "kaido" => "bosozoku",
         other => other,
     };
     CARS.iter().position(|c| *c == canonical)
@@ -481,7 +482,7 @@ Options:
   --handbrake          Hold handbrake in headless simulation
   --flat               Use uniform flat grip instead of circuit surfaces
   --car <id>           Car to drive: zenith_r, muscle, sedan, bosozoku, formula, hypercar
-                       (aliases: car, f1)
+                       (aliases: car, f1, kaido)
   --help               Show this help
 
 In-game: 1-6 switch car, WASD/Arrows drive, Space drift, C camera, R reset, G grip, H HUD, Esc quit

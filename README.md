@@ -9,13 +9,13 @@ Press `1`–`6` while playing, or launch with `--car <id>`:
 | Key | ID | Car | Character |
 |---|---|---|---|
 | `1` | `zenith_r` | ZENITH R | Balanced AWD JDM supercar |
-| `2` | `muscle` | Muscle V8 | Heavy, torquier, more drag |
-| `3` | `sedan` | Sport Sedan | Heavier 4-door, calmer steering |
-| `4` | `bosozoku` | Bosozoku | Long-nose street coupe with reduced grip and aero drag |
+| `2` | `muscle` | MUSCLE V8 | Blower-fed red fastback: square high nose, wide rear hips, hood stripe and black rear-window louvers |
+| `3` | `sedan` | SPORT SEDAN | Upright boxy four-door: tall flat-roofed glasshouse, chrome beltline, sunroof and graphite seven-spoke wheels |
+| `4` | `bosozoku` | KAIDO RACER | Chopped pillarless purple-and-orange wedge: extra-long nose, stacked chin splitter, fender mirrors, tall takeyari pipes and giant wing |
 | `5` | `formula` | Formula 1 | Lightweight open-wheel car with very high grip |
 | `6` | `hypercar` | Hypercar | Low carbon wedge with the strongest engine and high grip |
 
-Aliases: `car` → `zenith_r`, `f1` → `formula`.
+Aliases: `car` → `zenith_r`, `f1` → `formula`, `kaido` → `bosozoku`.
 
 Each vehicle is a self-contained directory with its mesh and validated physics parameters:
 
