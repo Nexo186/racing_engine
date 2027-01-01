@@ -1013,22 +1013,138 @@ def build_muscle():
 
 
 # --------------------------------------------------------------------------- sport sedan
+def make_sport_wheel(prefix, anchor, radius, width, mats, spokes=6):
+    """Six-spoke forged wheel: lathed tyre and barrel, dish, hub cap, rotor and caliper."""
+    tire, rim, dark, disc, caliper, cap = mats
+    r, w = radius, width
+    parts = []
+    tire_prof = [
+        (r * 0.64, -w * 0.42), (r * 0.72, -w * 0.475), (r * 0.84, -w * 0.495), (r * 0.94, -w * 0.465),
+        (r * 0.985, -w * 0.36), (r * 0.999, -w * 0.23), (r, -w * 0.08), (r, w * 0.08), (r * 0.999, w * 0.23),
+        (r * 0.985, w * 0.36), (r * 0.94, w * 0.465), (r * 0.84, w * 0.495), (r * 0.72, w * 0.475), (r * 0.64, w * 0.42),
+    ]
+    parts.append(lathe(prefix + "_Tire", tire_prof, tire, segments=72, smooth_angle=38.0))
+    rim_prof = [
+        (r * 0.615, -w * 0.41), (r * 0.665, -w * 0.45), (r * 0.690, -w * 0.43), (r * 0.685, -w * 0.375),
+        (r * 0.63, -w * 0.34), (r * 0.63, w * 0.34), (r * 0.685, w * 0.375), (r * 0.690, w * 0.43),
+        (r * 0.665, w * 0.45), (r * 0.615, w * 0.41),
+    ]
+    parts.append(lathe(prefix + "_RimBarrel", rim_prof, rim, segments=64, smooth_angle=35.0))
+    for face in (-1.0, 1.0):
+        dish = [
+            (r * 0.16, face * w * 0.16), (r * 0.63, face * w * 0.345),
+            (r * 0.63, face * w * 0.31), (r * 0.16, face * w * 0.13),
+        ]
+        parts.append(lathe(f"{prefix}_Dish_{face:+.0f}", dish, dark, segments=48, smooth_angle=40.0))
+        for s in range(spokes):
+            ang = 2.0 * PI * s / spokes
+            for seg in range(3):
+                t0, t1 = seg / 3.0, (seg + 1) / 3.0
+                r0, r1 = r * (0.17 + 0.475 * t0), r * (0.17 + 0.475 * t1)
+                rm = (r0 + r1) * 0.5
+                wdt = 0.062 * (1.0 - 0.22 * (t0 + t1) * 0.5)
+                parts.append(box(f"{prefix}_Spoke{face:+.0f}_{s}_{seg}", (r1 - r0 + r * 0.03, 0.036, wdt),
+                                 (math.cos(ang) * rm, face * w * (0.40 - 0.008 * t0), math.sin(ang) * rm),
+                                 rim, bevel=0.010, rot=(0.0, -ang, 0.0)))
+        hub = [(r * 0.02, face * w * 0.43), (r * 0.17, face * w * 0.43), (r * 0.19, face * w * 0.39),
+               (r * 0.19, face * w * 0.26), (r * 0.02, face * w * 0.24)]
+        parts.append(lathe(f"{prefix}_Hub_{face:+.0f}", hub, rim, segments=28, smooth_angle=35.0))
+        cap_disc = [(r * 0.02, face * w * 0.448), (r * 0.095, face * w * 0.448),
+                    (r * 0.095, face * w * 0.420), (r * 0.02, face * w * 0.420)]
+        parts.append(lathe(f"{prefix}_Cap_{face:+.0f}", cap_disc, cap, segments=24, smooth_angle=35.0))
+        for s in range(5):
+            ang = 2.0 * PI * s / 5.0 + 0.2
+            parts.append(cyl(f"{prefix}_Lug{face:+.0f}_{s}", r * 0.026, 0.026,
+                             (math.cos(ang) * r * 0.215, face * w * 0.442, math.sin(ang) * r * 0.215),
+                             dark, axis="Y", verts=8))
+    side = 1.0 if anchor[1] > 0 else -1.0
+    y0 = -side * w * 0.11
+    rotor = [(r * 0.24, -0.013), (r * 0.585, -0.013), (r * 0.585, 0.013), (r * 0.24, 0.013)]
+    parts.append(lathe(prefix + "_Rotor", rotor, disc, segments=48, loc=(0.0, y0, 0.0), smooth_angle=35.0))
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=10, radius=r * 0.17, location=(0.0, y0, 0.0))
+    hat = bpy.context.active_object
+    hat.name = prefix + "_Hat"
+    hat.scale = (1.0, 0.50, 1.0)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    _finish(hat, disc, bevel=0.0, smooth_angle=60.0)
+    parts.append(hat)
+    parts.append(box(prefix + "_Caliper", (0.085, 0.064, 0.175), (-r * 0.42, y0, r * 0.20), caliper,
+                     bevel=0.014, rot=(0.0, math.radians(24), 0.0)))
+    return parts
+
+
+# =========================================================================== sport sedan
+SEDAN_BODY = [
+    # x,     hw,    z_bot, z_belt, z_top, top_hw, crown
+    (2.36, 0.660, 0.360, 0.585, 0.620, 0.500, 0.010),
+    (2.30, 0.800, 0.300, 0.665, 0.710, 0.620, 0.018),
+    (2.16, 0.862, 0.270, 0.740, 0.790, 0.680, 0.022),
+    (1.95, 0.886, 0.250, 0.800, 0.850, 0.710, 0.025),
+    (1.65, 0.896, 0.240, 0.845, 0.895, 0.720, 0.028),
+    (1.36, 0.902, 0.240, 0.865, 0.915, 0.720, 0.028),
+    (1.05, 0.896, 0.240, 0.878, 0.928, 0.720, 0.028),
+    (0.85, 0.891, 0.240, 0.890, 0.940, 0.725, 0.028),
+    (0.40, 0.889, 0.240, 0.905, 0.952, 0.730, 0.028),
+    (-0.10, 0.889, 0.240, 0.915, 0.960, 0.735, 0.028),
+    (-0.65, 0.893, 0.240, 0.925, 0.968, 0.735, 0.028),
+    (-1.10, 0.900, 0.240, 0.932, 0.972, 0.735, 0.028),
+    (-1.39, 0.906, 0.240, 0.938, 0.975, 0.735, 0.028),
+    (-1.70, 0.898, 0.250, 0.935, 0.972, 0.730, 0.028),
+    (-2.00, 0.878, 0.270, 0.920, 0.955, 0.710, 0.026),
+    (-2.24, 0.840, 0.300, 0.900, 0.930, 0.680, 0.022),
+    (-2.34, 0.720, 0.360, 0.840, 0.860, 0.560, 0.015),
+]
+
+SEDAN_CANOPY = [
+    # x,     wt,    zt
+    (0.86, 0.720, 0.985),
+    (0.68, 0.685, 1.080),
+    (0.50, 0.640, 1.190),
+    (0.38, 0.604, 1.262),
+    (0.34, 0.592, 1.282),
+    (0.28, 0.584, 1.300),
+    (0.10, 0.564, 1.360),
+    (-0.14, 0.554, 1.398),
+    (-0.22, 0.552, 1.400),
+    (-0.45, 0.552, 1.400),
+    (-0.72, 0.558, 1.390),
+    (-0.95, 0.575, 1.360),
+    (-1.02, 0.585, 1.345),
+    (-1.18, 0.610, 1.290),
+    (-1.38, 0.660, 1.180),
+    (-1.50, 0.710, 1.060),
+    (-1.56, 0.730, 1.000),
+]
+
+
+def sedan_canopy_z(x, y):
+    """Approximate canopy top-surface height for surface-mounted parts (wipers)."""
+    wt = interp_rows(SEDAN_CANOPY, x, 1)
+    zt = interp_rows(SEDAN_CANOPY, x, 2)
+    d = min(abs(y) / max(wt, 1e-3), 1.0)
+    return zt + 0.020 * (1.0 - d * d)
+
+
 def build_sedan():
-    """4-door JDM sport sedan: upright greenhouse, carbon hood, subtle lip wing."""
+    """1990s JDM four-door sport sedan: three-box shell, chrome window frames, six-spoke alloys."""
     reset_scene()
-    paint = material("MAT_SedanPaint", (0.52, 0.62, 0.76), metallic=0.35, roughness=0.32,
-                     coat=1.0, coat_roughness=0.08)
-    carbon = material("MAT_SedanCarbon", (0.030, 0.033, 0.038), metallic=0.25, roughness=0.42)
-    trim = material("MAT_SedanTrim", (0.07, 0.075, 0.085), metallic=0.55, roughness=0.35)
-    glass = material("MAT_SedanGlass", (0.025, 0.045, 0.065), metallic=0.20, roughness=0.08)
-    head = material("MAT_SedanHeadlight", (0.92, 0.95, 1.0), metallic=0.0, roughness=0.12,
-                    emission=(0.85, 0.92, 1.0), emission_strength=1.4)
-    tail = material("MAT_SedanTailRed", (0.72, 0.02, 0.03), metallic=0.0, roughness=0.20,
-                    emission=(1.0, 0.04, 0.03), emission_strength=1.4)
-    tire = material("MAT_SedanTire", (0.022, 0.023, 0.026), metallic=0.0, roughness=0.86)
-    rim = material("MAT_SedanRim", (0.72, 0.60, 0.32), metallic=0.90, roughness=0.24)
-    disc = material("MAT_SedanDisc", (0.32, 0.33, 0.35), metallic=0.85, roughness=0.38)
-    caliper = material("MAT_SedanCaliper", (0.08, 0.30, 0.75), metallic=0.35, roughness=0.35)
+    paint = material("MAT_SedanPaint", (0.44, 0.50, 0.60), metallic=0.70, roughness=0.30,
+                     coat=1.0, coat_roughness=0.05)
+    carbon = material("MAT_SedanCarbon", (0.022, 0.024, 0.028), metallic=0.30, roughness=0.40)
+    trim = material("MAT_SedanTrim", (0.020, 0.022, 0.026), metallic=0.25, roughness=0.50)
+    chrome = material("MAT_SedanChrome", (0.84, 0.86, 0.90), metallic=1.0, roughness=0.08)
+    glass = material("MAT_SedanGlass", (0.012, 0.026, 0.040), metallic=0.40, roughness=0.045)
+    head = material("MAT_SedanHeadlight", (0.94, 0.96, 1.0), metallic=0.0, roughness=0.08,
+                    emission=(0.86, 0.92, 1.0), emission_strength=1.5)
+    tail = material("MAT_SedanTailRed", (0.62, 0.02, 0.03), metallic=0.0, roughness=0.16,
+                    emission=(1.0, 0.04, 0.03), emission_strength=1.6)
+    amber = material("MAT_SedanAmber", (0.90, 0.38, 0.02), metallic=0.0, roughness=0.22,
+                     emission=(0.9, 0.32, 0.02), emission_strength=0.7)
+    tire = material("MAT_SedanTire", (0.020, 0.021, 0.024), metallic=0.0, roughness=0.88)
+    rim = material("MAT_SedanRim", (0.62, 0.45, 0.13), metallic=0.95, roughness=0.22)
+    rimdark = material("MAT_SedanRimDark", (0.030, 0.031, 0.035), metallic=0.45, roughness=0.40)
+    disc = material("MAT_SedanDisc", (0.42, 0.43, 0.46), metallic=0.90, roughness=0.34)
+    caliper = material("MAT_SedanCaliper", (0.05, 0.19, 0.60), metallic=0.30, roughness=0.35)
 
     front_x, rear_x = 1.36, -1.39
     half_track = 0.83
@@ -1039,66 +1155,184 @@ def build_sedan():
         "WHEEL_RL": (rear_x, half_track, r),
         "WHEEL_RR": (rear_x, -half_track, r),
     }
+    table = BodyTable(SEDAN_BODY)
     chassis = []
-    # Main three-box body with a crisp shoulder line.
-    chassis.append(loft("S_Body", [
-        (2.34, ring(0.86, 0.24, 0.76, shoulder=0.90)),
-        (2.18, ring(0.94, 0.22, 0.84, shoulder=0.92)),
-        (1.30, ring(0.96, 0.22, 0.90, shoulder=0.92)),
-        (0.60, ring(0.95, 0.22, 0.92, shoulder=0.92)),
-        (-0.60, ring(0.95, 0.22, 0.94, shoulder=0.92)),
-        (-1.35, ring(0.96, 0.22, 0.94, shoulder=0.92)),
-        (-2.15, ring(0.92, 0.24, 0.88, shoulder=0.90)),
-        (-2.34, ring(0.86, 0.28, 0.82, shoulder=0.88)),
-    ], paint))
-    # Upright 4-door greenhouse with B-pillar.
-    chassis.append(loft("S_Cabin", [
-        (0.84, [(0, 0.90), (0.80, 0.90), (0.76, 1.02), (-0.76, 1.02), (-0.80, 0.90)]),
-        (0.58, [(0, 0.92), (0.78, 0.92), (0.70, 1.42), (-0.70, 1.42), (-0.78, 0.92)]),
-        (-0.72, [(0, 0.94), (0.78, 0.94), (0.70, 1.42), (-0.70, 1.42), (-0.78, 0.94)]),
-        (-1.28, [(0, 0.94), (0.78, 0.94), (0.66, 1.22), (-0.66, 1.22), (-0.78, 0.94)]),
-        (-1.48, [(0, 0.92), (0.78, 0.92), (0.74, 0.98), (-0.74, 0.98), (-0.78, 0.92)]),
-    ], glass))
-    chassis.append(box("S_Roof", (1.42, 1.40, 0.05), (-0.08, 0.0, 1.42), paint, bevel=0.02))
-    for sy in (-0.75, 0.75):
-        chassis.append(box(f"S_BPillar_{sy}", (0.10, 0.06, 0.50), (-0.10, sy, 1.18), trim, bevel=0.01))
-        chassis.append(box(f"S_Mirror_{sy}", (0.14, 0.18, 0.09), (0.62, sy * 1.10, 1.08), paint, bevel=0.02))
-        chassis.append(box(f"S_Rocker_{sy}", (2.20, 0.10, 0.10), (0.0, sy * 1.05, 0.24), trim, bevel=0.01))
-        # Door handles
-        for dx in (0.35, -0.62):
-            chassis.append(box(f"S_Handle_{sy}_{dx}", (0.16, 0.03, 0.04), (dx, sy * 1.02, 0.87), trim, bevel=0.005))
-    # Carbon hood with central vent.
-    chassis.append(box("S_Hood", (1.22, 1.42, 0.025), (1.55, 0.0, 0.92), carbon, bevel=0.01))
-    chassis.append(box("S_HoodVent", (0.36, 0.52, 0.03), (1.48, 0.0, 0.945), trim, bevel=0.005))
-    # Front bumper, splitter, headlights.
-    chassis.append(box("S_Splitter", (0.22, 1.88, 0.06), (2.34, 0.0, 0.22), carbon, bevel=0.01))
-    chassis.append(box("S_Grille", (0.07, 1.06, 0.24), (2.33, 0.0, 0.52), trim, bevel=0.01))
-    for sy in (-0.72, 0.72):
-        chassis.append(box(f"S_Headlight_{sy}", (0.07, 0.38, 0.14), (2.32, sy, 0.70), head, bevel=0.015))
-    # Rear lip wing, tail lights, twin exhausts.
-    chassis.append(box("S_Wing", (0.24, 1.78, 0.05), (-2.26, 0.0, 1.02), carbon, bevel=0.01,
-                       rot=(0.0, math.radians(-6), 0.0)))
-    chassis.append(box("S_TailPanel", (0.06, 1.74, 0.20), (-2.34, 0.0, 0.68), trim, bevel=0.01))
-    for sy in (-0.62, 0.62):
-        chassis.append(box(f"S_TailLight_{sy}", (0.05, 0.42, 0.12), (-2.37, sy, 0.70), tail, bevel=0.01))
-    for sy in (-0.48, 0.48):
-        chassis.append(cyl(f"S_Exhaust_{sy}", 0.055, 0.14, (-2.37, sy, 0.28), trim, axis="X", verts=18))
-    add_road_car_details("S", chassis, anchors, trim, trim,
-                         side_y=0.96, door_x=(0.55, -0.05), sill_z=0.38, shoulder_z=0.84,
-                         hood_front=2.00, hood_rear=0.85, hood_z_front=0.945, hood_z_rear=0.945,
-                         grille_x=2.37, grille_z=0.52, light_z=0.70,
-                         fuel_x=-1.75, antenna_x=-0.65, antenna_z=1.50,
-                         rear_door_x=-0.85)
-    chassis.append(box("S_Badge", (0.035, 0.24, 0.07), (2.375, 0.0, 0.52), paint, bevel=0.006))
 
-    cut_wheel_arches(chassis[0], [(anchor, r) for anchor in anchors.values()])
+    # ---- body shell, wheel wells, arch flares ------------------------------
+    sections = [(row[0], body_ring(*row[1:])) for row in SEDAN_BODY]
+    body = loft("S_Body", sections, paint, smooth_angle=60.0)
+    cut_wheel_arches(body, [(anchor, r) for anchor in anchors.values()])
+    chassis.append(body)
     for name, anchor in anchors.items():
-        chassis.append(arch_lip(f"S_Arch_{name}", anchor, r, 0.955 if anchor[1] > 0 else -0.955, paint))
+        for side in (1.0, -1.0):
+            chassis.append(arch_flare(f"S_Arch{name[-2:]}_{side:+.0f}", anchor[0], anchor[2], r, side, table, paint,
+                                      a0=-12.0, a1=192.0, steps=28))
 
+    # ---- greenhouse: A/B/C pillars, roof and four-door glass ---------------
+    canopy_sections = []
+    for x, wt, zt in SEDAN_CANOPY:
+        hb = table.at(x)[4] + 0.060
+        zb = table.at(x)[2] - 0.075
+        canopy_sections.append((x, canopy_ring(hb, wt, zb, zt)))
+
+    def canopy_mat(c, _poly):
+        wt = interp_rows(SEDAN_CANOPY, c.x, 1)
+        zt = interp_rows(SEDAN_CANOPY, c.x, 2)
+        zb = table.at(c.x)[2] - 0.075
+        if c.z >= zt + 0.002:  # roof strip
+            return 1 if (c.x > 0.36 or c.x < -1.00) else 0
+        if c.z > zt - 0.20 * (zt - zb):  # cant rail
+            return 0
+        if c.x >= 0.36:  # A-pillar
+            return 0
+        if -0.225 <= c.x <= -0.135:  # B-pillar
+            return 0
+        if c.x <= -1.02:  # C-pillar
+            return 0
+        return 1  # door glass
+
+    chassis.append(loft_multi("S_Canopy", canopy_sections, [paint, glass], canopy_mat, smooth_angle=52.0))
+
+    # ---- hood: painted panel, carbon centre insert, vents, cowl ------------
+    hood_rows = []
+    for i in range(13):
+        x = 0.84 + (2.28 - 0.84) * i / 12.0
+        row = []
+        for j in range(11):
+            y = -0.615 + 1.230 * j / 10.0
+            row.append((x, y, table.surf_z(x, y) + 0.011))
+        hood_rows.append(row)
+    chassis.append(grid_shell("S_Hood", hood_rows, paint, thickness=0.018, bevel=0.006))
+    crows = []
+    for i in range(11):
+        x = 1.06 + (2.12 - 1.06) * i / 10.0
+        crows.append([(x, -0.38 + 0.76 * j / 6.0, table.surf_z(x, -0.38 + 0.76 * j / 6.0) + 0.023) for j in range(7)])
+    chassis.append(grid_shell("S_HoodCarbon", crows, carbon, thickness=0.008, bevel=0.004))
+    for k, vx in enumerate((1.22, 1.31, 1.40)):
+        chassis.append(box(f"S_HoodVent_{k}", (0.045, 0.56, 0.010), (vx, 0.0, table.surf_z(vx, 0.0) + 0.032), trim, bevel=0.004))
+    chassis.append(box("S_CowlVent", (0.050, 0.86, 0.014), (0.885, 0.0, table.surf_z(0.885, 0.0) + 0.006), trim, bevel=0.007))
+
+    # ---- front fascia ------------------------------------------------------
+    chassis.append(box("S_UpperGrille", (0.020, 0.80, 0.066), (2.368, 0.0, 0.560), trim, bevel=0.006))
+    chassis.append(box("S_UpperGrilleBar", (0.016, 0.78, 0.010), (2.380, 0.0, 0.560), chrome, bevel=0.003))
+    chassis.append(box("S_GrilleFrameTop", (0.026, 0.86, 0.014), (2.374, 0.0, 0.600), chrome, bevel=0.005))
+    for k in range(2):
+        chassis.append(box(f"S_LowerSlat_{k}", (0.020, 0.78, 0.011), (2.376, 0.0, 0.468 + k * 0.036), chrome, bevel=0.003))
+    chassis.append(box("S_LowerIntake", (0.020, 0.88, 0.100), (2.372, 0.0, 0.486), trim, bevel=0.008))
+    for side in (1.0, -1.0):
+        # Rectangular headlamp cluster with chrome bezel and projector core.
+        y = side * 0.470
+        chassis.append(box(f"S_LampBezel_{side:+.0f}", (0.030, 0.350, 0.124), (2.376, y, 0.560), chrome, bevel=0.012))
+        chassis.append(box(f"S_LampLens_{side:+.0f}", (0.026, 0.306, 0.090), (2.388, y, 0.560), head, bevel=0.012))
+        chassis.append(box(f"S_LampCore_{side:+.0f}", (0.020, 0.112, 0.058), (2.398, y - side * 0.066, 0.560), chrome, bevel=0.010))
+        chassis.append(box(f"S_CornerLamp_{side:+.0f}", (0.030, 0.070, 0.070), (2.384, side * 0.672, 0.560), amber, bevel=0.010))
+        chassis.append(box(f"S_FogLamp_{side:+.0f}", (0.022, 0.095, 0.046), (2.388, side * 0.560, 0.486), trim, bevel=0.010))
+    bpath = []
+    for i in range(41):
+        y = -0.905 + 1.810 * i / 40.0
+        ay = abs(y)
+        t = max(0.0, ay - 0.42) / 0.49
+        bpath.append((2.408 - 0.36 * (t ** 2.2), y, 0.372))
+    chassis.append(sweep_profile("S_FrontBumper", bpath, rounded_rect(0.070, 0.128, 0.030, segs=4), paint, smooth_angle=35.0))
+    chassis.append(box("S_Valance", (0.055, 1.30, 0.095), (2.384, 0.0, 0.296), trim, bevel=0.016))
+    chassis.append(box("S_ChinLip", (0.150, 1.50, 0.030), (2.404, 0.0, 0.246), trim, bevel=0.010, rot=(0.0, math.radians(-4), 0.0)))
+    for side in (1.0, -1.0):
+        chassis.append(box(f"S_LipFin_{side:+.0f}", (0.110, 0.030, 0.055), (2.392, side * 0.755, 0.268), trim, bevel=0.010))
+
+    # ---- side: four doors, trim, mirrors, markers, skirts ------------------
+    for side in (1.0, -1.0):
+        for sx in (0.845, -0.140, -0.920):
+            z_hi = table.at(sx)[2] - 0.012
+            pts = [(sx, side * (table.side_y(sx, 0.300 + (z_hi - 0.300) * i / 14.0) + 0.0035),
+                    0.300 + (z_hi - 0.300) * i / 14.0) for i in range(15)]
+            chassis.append(tube_path(f"S_DoorSeam_{side:+.0f}_{sx}", pts, 0.0060, trim, ring_n=8))
+        pts = [(x, side * (table.side_y(x, 0.560) + 0.004), 0.560) for x in [(-0.995 + 1.99 * i / 16.0) for i in range(17)]]
+        chassis.append(tube_path(f"S_SideMoulding_{side:+.0f}", pts, 0.0105, trim, ring_n=10))
+        pts = [(x, side * (table.side_y(x, 0.560) + 0.004), 0.560) for x in [(-0.995 + 1.99 * i / 16.0) for i in range(17)]]
+        pts = [(x, side * (table.side_y(x, 0.560) + 0.0065), 0.560) for x in [(-0.995 + 1.99 * i / 16.0) for i in range(17)]]
+        chassis.append(tube_path(f"S_SideMouldingChrome_{side:+.0f}", pts, 0.0035, chrome, ring_n=8))
+        pts = [(x, side * (table.side_y(x, 0.272) + 0.010), 0.272) for x in [(-1.00 + 1.88 * i / 14.0) for i in range(15)]]
+        chassis.append(tube_path(f"S_SideSkirt_{side:+.0f}", pts, 0.023, trim, ring_n=10))
+        for hx in (0.215, -0.610):
+            hy = table.side_y(hx, 0.850)
+            chassis.append(box(f"S_Handle_{side:+.0f}_{hx}", (0.150, 0.030, 0.034), (hx, side * (hy + 0.014), 0.850), chrome, bevel=0.011))
+            chassis.append(box(f"S_HandleBase_{side:+.0f}_{hx}", (0.180, 0.022, 0.046), (hx, side * (hy + 0.006), 0.850), trim, bevel=0.010))
+        chassis.append(box(f"S_MarkerFront_{side:+.0f}", (0.100, 0.026, 0.038),
+                           (1.02, side * (table.side_y(1.02, 0.600) + 0.008), 0.600), amber, bevel=0.010))
+        chassis.append(box(f"S_MarkerRear_{side:+.0f}", (0.100, 0.026, 0.038),
+                           (-1.92, side * (table.side_y(-1.92, 0.620) + 0.008), 0.620), tail, bevel=0.010))
+        # Chrome drip rail along the roof cant rail (frames the side glass).
+        rail = []
+        for i in range(15):
+            rx = 0.84 + (-1.54 - 0.84) * i / 14.0
+            wt = interp_rows(SEDAN_CANOPY, rx, 1)
+            zt = interp_rows(SEDAN_CANOPY, rx, 2)
+            hb = table.at(rx)[4] + 0.060
+            zb = table.at(rx)[2] - 0.075
+            t = 0.86
+            rail.append((rx, side * (hb + (wt - hb) * (t ** 0.85) + 0.004), zb + (zt - zb) * t))
+        chassis.append(tube_path(f"S_DripRail_{side:+.0f}", rail, 0.0070, chrome, ring_n=8))
+        # Aero mirror: painted shell on a short stalk with a dark glass face.
+        my = table.side_y(0.80, 0.960)
+        chassis.append(tube_path(f"S_MirrorStalk_{side:+.0f}", [(0.80, side * (my - 0.02), 0.935), (0.79, side * (my + 0.040), 0.968)], 0.016, trim, ring_n=10))
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12, radius=1.0, location=(0.785, side * (my + 0.062), 0.988))
+        mh = bpy.context.active_object
+        mh.name = f"S_MirrorHead_{side:+.0f}"
+        mh.scale = (0.074, 0.088, 0.062)
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        _finish(mh, paint, bevel=0.0, smooth_angle=60.0)
+        chassis.append(mh)
+        chassis.append(cyl(f"S_MirrorGlass_{side:+.0f}", 0.052, 0.008, (0.716, side * (my + 0.062), 0.988), glass, axis="X", verts=24))
+
+    # ---- rear: lamp bar, plate recess, bumper, lip spoiler, exhausts --------
+    chassis.append(box("S_TailPanel", (0.022, 1.380, 0.200), (-2.352, 0.0, 0.690), trim, bevel=0.008))
+    chassis.append(box("S_TailBar", (0.022, 1.270, 0.070), (-2.362, 0.0, 0.742), tail, bevel=0.010))
+    for k in (-1, 0, 1):
+        chassis.append(box(f"S_TailDivider_{k}", (0.026, 0.012, 0.074), (-2.372, k * 0.140, 0.742), chrome, bevel=0.003))
+    for side in (1.0, -1.0):
+        chassis.append(box(f"S_TailOuter_{side:+.0f}", (0.022, 0.150, 0.100), (-2.362, side * 0.565, 0.712), tail, bevel=0.010))
+        chassis.append(box(f"S_TailBezel_{side:+.0f}", (0.014, 0.170, 0.120), (-2.356, side * 0.565, 0.712), chrome, bevel=0.010))
+    chassis.append(box("S_PlateRecess", (0.016, 0.360, 0.120), (-2.362, 0.0, 0.612), trim, bevel=0.008))
+    rpath = []
+    for i in range(41):
+        y = -0.885 + 1.770 * i / 40.0
+        ay = abs(y)
+        t = max(0.0, ay - 0.40) / 0.48
+        rpath.append((-2.398 + 0.36 * (t ** 2.2), y, 0.392))
+    chassis.append(sweep_profile("S_RearBumper", rpath, rounded_rect(0.070, 0.128, 0.030, segs=4), paint, smooth_angle=35.0))
+    chassis.append(box("S_RearValance", (0.055, 1.36, 0.100), (-2.330, 0.0, 0.290), trim, bevel=0.016))
+    for side in (1.0, -1.0):
+        chassis.append(cyl(f"S_Exhaust_{side:+.0f}", 0.050, 0.200, (-2.430, side * 0.520, 0.270), chrome, axis="X", verts=24, bevel=0.006))
+        chassis.append(cyl(f"S_ExhaustBore_{side:+.0f}", 0.039, 0.020, (-2.532, side * 0.520, 0.270), trim, axis="X", verts=20))
+    for side in (1.0, -1.0):
+        pts = [(-1.60 + (-2.24 + 1.60) * i / 12.0, side * 0.560,
+                table.surf_z(-1.60 + (-2.24 + 1.60) * i / 12.0, 0.560) + 0.004) for i in range(13)]
+        chassis.append(tube_path(f"S_TrunkSeamSide{side:+.0f}", pts, 0.0060, trim, ring_n=8))
+    for tx in (-1.60, -2.24):
+        pts = [(tx, -0.560 + 1.120 * i / 10.0, table.surf_z(tx, -0.560 + 1.120 * i / 10.0) + 0.004) for i in range(11)]
+        chassis.append(tube_path(f"S_TrunkSeamX_{tx}", pts, 0.0060, trim, ring_n=8))
+    # Trunk lip spoiler.
+    lip_z = table.surf_z(-2.20, 0.0) + 0.034
+    lip_prof = [(0.080, -0.008), (0.086, 0.020), (-0.070, 0.040), (-0.082, 0.014), (-0.060, -0.010)]
+    chassis.append(sweep_profile("S_LipSpoiler", [(-2.20, -0.72 + 1.44 * i / 18.0, lip_z) for i in range(19)], lip_prof, paint, smooth_angle=35.0))
+
+    # ---- wipers, roof antenna fin ------------------------------------------
+    for k, (wy, wx) in enumerate(((-0.06, 0.800), (0.24, 0.830))):
+        pts = []
+        for i in range(6):
+            x = wx - 0.105 * i / 5.0
+            y = wy + 0.44 * i / 5.0
+            pts.append((x, y, sedan_canopy_z(x, y) + 0.010))
+        chassis.append(tube_path(f"S_Wiper_{k}", pts, 0.0065, trim, ring_n=8))
+    chassis.append(box("S_AntennaFin", (0.170, 0.024, 0.070), (-1.12, 0.0, 1.318), paint, bevel=0.010, rot=(0.0, math.radians(-14), 0.0)))
+
+    # ---- wheels ------------------------------------------------------------
     wheel_specs = {}
     for wname, anchor in anchors.items():
-        wheel_specs[wname] = (anchor, make_wheel(wname[:-2], anchor, r, 0.25,
-                                                 (tire, rim, disc, caliper, rim), spokes=6, style="sport"))
+        is_front = "F" in wname
+        w = 0.24 if is_front else 0.255
+        mats = (tire, rim, rimdark, disc, caliper, chrome)
+        wheel_specs[wname] = (anchor, make_sport_wheel(wname[:-2], anchor, r, w, mats, spokes=6))
     return "sedan", chassis, wheel_specs
 
 
