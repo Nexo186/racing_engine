@@ -351,7 +351,8 @@ def cmd_start(args):
     env = dict(os.environ)
     env["RACE_AGENT_TELEMETRY"] = os.path.join(run_dir, "telemetry.json")
     log = open(os.path.join(run_dir, "game.log"), "w", encoding="utf-8", errors="replace")
-    proc = subprocess.Popen([EXE], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+    cmd = [EXE] + (["--car", args.car] if getattr(args, "car", "") else [])
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     with open(os.path.join(run_dir, "pid.txt"), "w") as f:
         f.write(str(proc.pid))
     deadline = time.time() + 20
@@ -733,6 +734,7 @@ def main():
 
     p = sub.add_parser("start", help="launch the full game window with agent telemetry")
     p.add_argument("--run-dir", default="")
+    p.add_argument("--car", default="", help="vehicle id: zenith_r, muscle, sedan, bosozoku, formula, hypercar")
     p.set_defaults(func=cmd_start)
 
     p = sub.add_parser("stop", help="stop the game window")
